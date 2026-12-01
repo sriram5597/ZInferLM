@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <prometheus/family.h>
 #include <prometheus/gauge.h>
 #include <prometheus/info.h>
@@ -27,7 +26,7 @@ struct runtime_metrics_t {
   prometheus::Family<prometheus::Gauge> *reserved_memory_size;
   prometheus::Family<prometheus::Gauge> *max_ctx;
   prometheus::Family<prometheus::Gauge> *max_output_tokens;
-  prometheus::Family<prometheus::Gauge> *max_batches;
+  prometheus::Family<prometheus::Gauge> *max_batched_tokens_per_step;
   prometheus::Family<prometheus::Gauge> *prefill_chunk_size;
 };
 
@@ -35,12 +34,11 @@ class Inference {
 private:
   ggml_backend_sched_ptr sched_;
   Sampler sampler_;
-  ModelImpl &model_impl_;
 
-  int max_batches_ = 16;
+  int max_batched_tokens_per_step_ = 16;
   uint32_t prefill_chunksize_ = 16;
   bool reserved = false;
-  bool measure_only_ = false;
+  bool dry_run_ = false;
   size_t size_ = 0;
   size_t metadata_size_ = 0;
   std::vector<size_t> backend_sizes_;
@@ -66,19 +64,14 @@ private:
   void init_metrics();
 
 public:
-  explicit Inference(KVCache *cache, zinferlm::Model &model,
-                     int max_batches = 16, uint32_t chunk_size = 16,
-                     bool measure_only = false);
-  explicit Inference(KVCache *cache, ModelImpl &model_impl,
-                     int max_batches = 16, uint32_t chunk_size = 16,
-                     bool measure_only = false);
+  explicit Inference(KVCache *cache, uint32_t p_chunk_size, bool dry_run = false);
   ~Inference();
   std::string invoke(std::string input, uint32_t max_tokens);
   std::pair<std::vector<float>, int64_t>
   predict(const model_input_t &input, size_t n_tokens, size_t total_filled);
 
   // Bytes reserved for compute buffers (all backends).
-  size_t size() const { return size_; }
+  size_t compute_size() const { return size_; }
   // Host bytes used by the measure graph.
   size_t metadata_size() const { return metadata_size_; }
   // Per-backend compute-buffer bytes, in model backend order.

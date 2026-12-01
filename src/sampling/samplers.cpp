@@ -15,9 +15,19 @@
 namespace zinferlm {
 namespace internal {
 
-Sampler::Sampler() : temp_(0.0), top_k_(0) {}
-Sampler::Sampler(sampler_params_t params)
-    : temp_(params.temperature), top_k_(params.top_k) {}
+Sampler::Sampler() : temp_(0.0), top_k_(0), top_p_(1.0) {}
+
+Sampler::Sampler(sampler_params_t params, std::mt19937 *rng)
+    : temp_(params.temperature), top_k_(params.top_k), top_p_(params.top_p),
+      rng_(rng) {}
+
+std::mt19937 &Sampler::rng() {
+  if (rng_ != nullptr) {
+    return *rng_;
+  }
+  static thread_local std::mt19937 fallback{std::random_device{}()};
+  return fallback;
+}
 
 std::pair<uint64_t, float> Sampler::greedy_(std::span<const float> logits) {
   auto max_logit = std::max_element(logits.begin(), logits.end());
@@ -51,9 +61,8 @@ std::pair<uint64_t, float> Sampler::top_k_sample_(std::span<const float> logits)
   auto probs = softmax_(vals);
   double cum = 0.0;
 
-  static thread_local std::mt19937 rng{std::random_device{}()};
   std::uniform_real_distribution<float> dist(0.0f, 1.0f);
-  double rand = dist(rng);
+  double rand = dist(rng());
   for (size_t i = 0; i < probs.size(); i++) {
     if (probs[i] <= 0.0f)
       continue;
@@ -88,9 +97,8 @@ std::pair<uint64_t, float> Sampler::top_p_sample_(std::span<const float> logits)
   for (size_t i = 0; i < weights.size(); i++) {
     weights[i] = static_cast<double>(prob_pairs[i].second / cum);
   }
-  static thread_local std::mt19937 rng{std::random_device{}()};
   std::discrete_distribution<uint32_t> dist(weights.begin(), weights.end());
-  return prob_pairs[dist(rng)];
+  return prob_pairs[dist(rng())];
 }
 
 std::pair<uint64_t, float> Sampler::sample(std::span<const float> logits) {
@@ -98,25 +106,29 @@ std::pair<uint64_t, float> Sampler::sample(std::span<const float> logits) {
     return std::pair<uint64_t, float>{0, 0.0f};
   }
 
-  if (top_k_ > 0) {
-    if (temp_ > 0.0f) {
-      std::vector<float> scaled(logits.begin(), logits.end());
-      for (auto &l : scaled) {
-        l /= temp_;
-      }
-      return top_k_sample_(scaled);
-    }
-    return top_k_sample_(logits);
+  // temperature == 0 is deterministic greedy decoding.
+  if (temp_ <= 0.0f) {
+    return greedy_(logits);
   }
 
-  if (temp_ > 0.0f) {
-    std::vector<float> scaled(logits.begin(), logits.end());
+  std::vector<float> scaled;
+  std::span<const float> in = logits;
+  if (temp_ != 1.0f) {
+    scaled.assign(logits.begin(), logits.end());
     for (auto &l : scaled) {
       l /= temp_;
     }
-    return greedy_(scaled);
+    in = scaled;
   }
-  return greedy_(logits);
+
+  // top_k, when supplied, takes precedence over top_p (llama.cpp convention).
+  if (top_k_ > 0 && top_k_ < in.size()) {
+    return top_k_sample_(in);
+  }
+
+  // top_p == 1.0 (the default) samples the full temperature-scaled
+  // distribution; anything lower truncates the nucleus first.
+  return top_p_sample_(in);
 }
 
 } // namespace internal

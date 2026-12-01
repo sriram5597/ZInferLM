@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: #0f1115;
+  --color-panel: #171a21;
+  --color-panel-2: #1e222b;
+  --color-line: #2a2f3a;
+  --color-foreground: #e6e8ee;
+  --color-muted: #8b93a3;
+  --color-accent: #4f8cff;
+  --color-accent-2: #6ea8ff;
+  --color-user: #1f4d8f;
+  --color-assistant: #232834;
+  --color-danger: #ff6b6b;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-ink);
+  color: var(--color-foreground);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
+    Arial, sans-serif;
+}
+
+@keyframes caret-blink {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.streaming-caret {
+  display: inline-block;
+  width: 0.5ch;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  animation: caret-blink 1s step-end infinite;
+}

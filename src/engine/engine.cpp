@@ -35,6 +35,7 @@ void Engine::start() {
   // inaccessible to everyone else (std::make_shared would not be a friend).
   auto scheduler = std::shared_ptr<InferenceScheduler>(new InferenceScheduler());
   auto worker = std::shared_ptr<InferenceWorker>(new InferenceWorker());
+  scheduler->reserve_memory();
   scheduler_ = std::move(scheduler);
   worker_ = std::move(worker);
   started_.store(true, std::memory_order_release);

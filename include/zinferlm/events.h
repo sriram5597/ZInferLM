@@ -36,7 +36,11 @@ struct token_generated_event_t {
 struct generation_completed_event_t {
   TimePoint timestamp = Clock::now();
   zinferlm::StreamStatus status;
+  // Total number of tokens occupied by the sequence (prompt + generated).
   size_t num_tokens;
+  // Exact usage split, for OpenAI-compatible responses.
+  size_t prompt_tokens = 0;
+  size_t completion_tokens = 0;
 };
 
 struct prefill_start_event_t {

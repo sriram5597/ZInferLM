@@ -49,7 +49,7 @@ struct tensor_info_t {
   std::vector<uint64_t> dimensions;
 };
 
-enum StreamStatus { CONTINUE, EOS, MAX_CTX_REACHED, CANCELLED };
+enum StreamStatus { CONTINUE, EOS, MAX_CTX_REACHED, CANCELLED, MAX_TOKENS_REACHED };
 
 // Opaque implementation details. Declared here only so the facade can hold a
 // pointer to them; their definitions live in src/ and are never exposed.

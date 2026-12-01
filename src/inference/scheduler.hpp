@@ -15,6 +15,7 @@
 #include <prometheus/gauge.h>
 #include <prometheus/histogram.h>
 #include <queue>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -40,19 +41,32 @@ struct seq_info_t {
   std::vector<int32_t> inp_tokens;
   std::vector<int32_t> out_tokens;
   std::string out_str;
+  std::chrono::steady_clock::time_point creation_time;
   std::chrono::steady_clock::time_point scheduled_time;
   std::chrono::steady_clock::time_point last_token_time;
+  std::vector<std::string> stop;
+  std::optional<uint64_t> seed;
+  std::mt19937 rng{std::random_device{}()};
+  size_t generated_tokens = 0;
 };
+
+const prometheus::Histogram::BucketBoundaries kTtftBucketsSec{
+    0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0};
+
+const prometheus::Histogram::BucketBoundaries kItlBucketsSec{
+    0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0};
+
+const prometheus::Histogram::BucketBoundaries kPrefillLatencyBucketsSec{
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.2,  0.3,
+    0.5,   0.75, 1.0,   2.0,  5.0, 10.0, 30.0};
 
 struct scheduler_metrics_t {
   prometheus::Family<prometheus::Counter> *total_input_tokens;
   prometheus::Family<prometheus::Counter> *total_tokens_generated;
   prometheus::Histogram *ttft;
   prometheus::Histogram *itl;
-  prometheus::Histogram* request_duration;
-  prometheus::Family<prometheus::Counter> *total_requests;
-  prometheus::Family<prometheus::Gauge> *active_sequence;
-  prometheus::Family<prometheus::Gauge> *pending_requests;
+  prometheus::Family<prometheus::Gauge> *scheduled_sequences;
+  prometheus::Histogram *prefill_latency;
 };
 
 class InferenceScheduler {
@@ -67,9 +81,10 @@ private:
   std::vector<std::optional<seq_info_t>> seq_list_;
   std::vector<int> active_slots_;
   int active_seq_count_;
+  int prefill_count_;
   int max_batches_ = 16;
   uint64_t prefill_chunk_size_;
-  size_t total_tokens_in_batch_;
+  float mem_util_;
   std::atomic<bool> accepting_{true};
 
   std::unique_ptr<KVCache> cache_;
@@ -80,11 +95,15 @@ private:
   explicit InferenceScheduler();
 
   void schedule_sequence_();
+  bool update_seq_(int slot_id, const std::pair<uint64_t, float> &sample,
+                   std::chrono::steady_clock::time_point &computed_time);
   void step_();
   void build_causal_mask_(model_input_t &input, size_t total_filled);
   void build_input_(int slot_id, model_input_t &inp);
   void complete_sequence_(int slot_id);
   void init_cache_info_(int slot_id, model_input_t &input);
+  StreamStatus get_seq_status_(const std::string &token,
+                               seq_info_t &current_seq, std::string &emitted);
   void init_metrics();
 
 public:
@@ -92,6 +111,7 @@ public:
 
   void run(std::stop_token tok);
   void submit(seq_info_t &&info);
+  void reserve_memory();
 
   // Stops the scheduler thread and joins it. New submissions are rejected.
   void stop();

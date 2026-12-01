@@ -61,6 +61,3 @@ if (BUILD_SERVER)
   add_subdirectory(tools/serve)
 endif()
 
-if (BUILD_MEMPLAN)
-  add_subdirectory(tools/memplan)
-endif()

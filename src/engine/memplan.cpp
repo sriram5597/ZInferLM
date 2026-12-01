@@ -1,5 +1,6 @@
 #include "engine/memplan.h"
 
+#include <cmath>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -85,22 +86,24 @@ memory_plan_t plan_memory(const char *model_path, const config_t &cfg,
   plan.weights = model.size();
   plan.tensor_metadata = model.tensor_metadata_size();
 
-  KVCache cache(model.get_backend(), static_cast<int>(cfg.max_ctx),
-                static_cast<int>(mcfg.n_blocks), static_cast<int>(mcfg.nkv),
-                static_cast<int>(d_head), GGML_TYPE_F16,
-                /*measure_only=*/true);
-  plan.kv_cache = cache.size();
+  KVCache cache(model.get_backend(), static_cast<int>(mcfg.n_blocks),
+                static_cast<int>(mcfg.nkv), static_cast<int>(d_head),
+                GGML_TYPE_F16);
 
-  Inference inference(&cache, model, static_cast<int>(cfg.max_batches),
-                      static_cast<uint32_t>(cfg.prefill_chunk_size),
-                      /*measure_only=*/true);
-  plan.compute = inference.size();
+  Inference inference(&cache, true);
+  plan.compute = inference.compute_size();
   plan.graph_metadata = inference.metadata_size();
 
+  size_t free, avail_mem;
+  float util = 0.95;
+  ggml_backend_dev_memory(ggml_backend_get_device(model.get_backend()), &free,
+                          &avail_mem);
+  plan.kv_cache = cache.reserve_memory(std::floor(util * free));
+
   plan.host_scratch = 2 * cfg.max_tokens * cfg.max_ctx + // causal mask (f16)
-                      16 * cfg.max_tokens +              // input, positions, write rows
-                      4 * cfg.max_ctx +                  // lookup rows
-                      4 * cfg.max_batches;               // output rows
+                      16 * cfg.max_tokens + // input, positions, write rows
+                      4 * cfg.max_ctx +     // lookup rows
+                      4 * cfg.max_batched_tokens_per_step; // output rows
 
   plan.blocks.push_back({"weights", "", "sum(ggml_nbytes)", plan.weights});
   plan.blocks.push_back({"tensor metadata", "",
@@ -124,28 +127,32 @@ memory_plan_t plan_memory(const char *model_path, const config_t &cfg,
 
   plan.blocks.push_back({"graph metadata", "", "ggml_used_mem(measure ctx)",
                          plan.graph_metadata});
-  plan.blocks.push_back({"host step scratch", "",
-                         "mask + row buffers", plan.host_scratch});
+  plan.blocks.push_back(
+      {"host step scratch", "", "mask + row buffers", plan.host_scratch});
 
   for (const auto &block : plan.blocks) {
     plan.total += block.bytes;
   }
 
   const uint64_t step_tokens =
-      static_cast<uint64_t>(cfg.max_batches) * cfg.prefill_chunk_size;
+      static_cast<uint64_t>(cfg.max_batched_tokens_per_step) *
+      cfg.prefill_chunk_size;
   if (step_tokens > cfg.max_tokens) {
-    plan.warnings.push_back(
-        "prefill step can reach " + std::to_string(step_tokens) +
-        " tokens (max_batches * prefill_chunk_size) but the reserve graph is "
-        "built for max_tokens=" + std::to_string(cfg.max_tokens) +
-        "; the compute reservation can be too small");
+    plan.warnings.push_back("prefill step can reach " +
+                            std::to_string(step_tokens) +
+                            " tokens (max_batched_tokens_per_step * "
+                            "prefill_chunk_size) but the reserve graph is "
+                            "built for max_tokens=" +
+                            std::to_string(cfg.max_tokens) +
+                            "; the compute reservation can be too small");
   }
 
   const uint64_t full_contexts = 4; // blocks_count() * block_size / max_ctx
-  if (cfg.max_batches > full_contexts) {
+  if (cfg.max_batched_tokens_per_step > full_contexts) {
     plan.warnings.push_back(
         "kv cache pool holds " + std::to_string(full_contexts) +
-        " full contexts but max_batches=" + std::to_string(cfg.max_batches) +
+        " full contexts but max_batched_tokens_per_step=" +
+        std::to_string(cfg.max_batched_tokens_per_step) +
         "; long concurrent sequences will exhaust kv blocks");
   }
 

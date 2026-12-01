@@ -1,4 +1,5 @@
 #include "scheduler.hpp"
+#include "ggml-backend.h"
 #include "ggml.h"
 #include "kv_cache/cache.h"
 #include "logging/log.h"
@@ -15,9 +16,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <iterator>
 #include <mutex>
 #include <optional>
+#include <prometheus/histogram.h>
 #include <span>
 #include <stop_token>
 #include <sys/stat.h>
@@ -46,15 +47,14 @@ InferenceScheduler::InferenceScheduler() {
   ModelImpl &model_impl = zinferlm::Model::instance().impl();
   zinferlm::config_t config = zinferlm::ConfigManager::get_config();
   prefill_chunk_size_ = config.prefill_chunk_size;
-  max_batches_ = (int)config.max_batches;
-  cache_ = std::make_unique<KVCache>(
-      model_impl.get_backend(), config.max_ctx, cfg.n_blocks, cfg.nkv,
-      cfg.embedding_dim / cfg.nheads, GGML_TYPE_F16);
-  runtime_ =
-      std::make_unique<Inference>(cache_.get(), zinferlm::Model::instance(),
-                                  max_batches_, prefill_chunk_size_);
+  max_batches_ = (int)config.max_batched_tokens_per_step;
+  mem_util_ = config.mem_util;
+  cache_ =
+      std::make_unique<KVCache>(model_impl.get_backend(), cfg.n_blocks, cfg.nkv,
+                                cfg.embedding_dim / cfg.nheads, GGML_TYPE_F16);
+  runtime_ = std::make_unique<Inference>(cache_.get(), prefill_chunk_size_);
   active_seq_count_ = 0;
-  total_tokens_in_batch_ = 0;
+  prefill_count_ = 0;
   seq_list_.resize(max_batches_);
   init_metrics();
   sched_thread_ = std::jthread([this](std::stop_token tok) { this->run(tok); });
@@ -64,6 +64,23 @@ InferenceScheduler::InferenceScheduler() {
 InferenceScheduler::~InferenceScheduler() {
   stop();
   release_state();
+}
+
+void InferenceScheduler::reserve_memory() {
+  float max_util = mem_util_;
+  size_t free_mem, mem_total;
+  auto backend = zinferlm::Model::instance().impl().get_backend();
+  ggml_backend_dev_memory(ggml_backend_get_device(backend), &free_mem,
+                          &mem_total);
+  LOG_INF("reserving memory for compute and cache, free_memory=%zu, "
+          "total_memory=%zu, "
+          "max_utilization=%.2f\n",
+          free_mem, mem_total, max_util);
+  size_t compute_mem = runtime_->compute_size();
+  size_t cache_mem = std::floor(max_util * free_mem);
+  LOG_INF("Reserved memory for compute, compute_mem=%zu, remaining=%zu\n",
+          compute_mem, cache_mem);
+  cache_->reserve_memory(cache_mem);
 }
 
 void InferenceScheduler::run(std::stop_token tok) {
@@ -121,8 +138,12 @@ void InferenceScheduler::release_state() {
     }
     active_slots_.clear();
     active_seq_count_ = 0;
-    total_tokens_in_batch_ = 0;
+    prefill_count_ = 0;
   }
+
+  metrics_.scheduled_sequences->Add({{"status", "pending"}}).Set(0);
+  metrics_.scheduled_sequences->Add({{"status", "prefill"}}).Set(0);
+  metrics_.scheduled_sequences->Add({{"status", "decode"}}).Set(0);
 
   for (auto &[seq_id, promise] : cancelled) {
     LOG_WRN("sequence cancelled: seq_id=%s reason=engine shutdown\n",
@@ -163,8 +184,10 @@ void InferenceScheduler::schedule_sequence_() {
     seq_list_[slot_id]->scheduled_time = std::chrono::steady_clock::now();
     pending_queue_.pop();
     ++active_seq_count_;
+    ++prefill_count_;
     ++admitted;
-    metrics_.active_sequence->Add({}).Set(active_seq_count_);
+    metrics_.scheduled_sequences->Add({{"status", "prefill"}})
+        .Set(prefill_count_);
     LOG_INF("sequence scheduled: seq_id=%s slot=%d (PREFILL)\n",
             seq_list_[slot_id]->seq_id.c_str(), slot_id);
   }
@@ -172,7 +195,8 @@ void InferenceScheduler::schedule_sequence_() {
     LOG_DBG("admission done: admitted=%d active=%d/%d pending=%zu\n", admitted,
             active_seq_count_, max_batches_, pending_queue_.size());
   }
-  metrics_.pending_requests->Add({}).Set(pending_queue_.size());
+  metrics_.scheduled_sequences->Add({{"status", "pending"}})
+      .Set(pending_queue_.size());
 }
 
 void InferenceScheduler::build_causal_mask_(model_input_t &input,
@@ -235,14 +259,11 @@ void InferenceScheduler::complete_sequence_(int slot_id) {
       info.seq_id.c_str(), slot_id, info.out_str.size(), active_seq_count_ - 1,
       max_batches_);
 
-  metrics_.request_duration->Observe(
-      std::chrono::duration<double>(std::chrono::steady_clock::now() -
-                                    info.scheduled_time)
-          .count());
-  total_tokens_in_batch_ -= info.past_tokens;
   info.promise.set_value(info.out_str);
   seq_list_[slot_id] = std::nullopt;
   --active_seq_count_;
+  metrics_.scheduled_sequences->Add({{"status", "decode"}})
+      .Set(active_seq_count_ - prefill_count_);
   auto it = std::find(active_slots_.begin(), active_slots_.end(), slot_id);
   cache_->free_blocks(slot_id);
   if (it != active_slots_.end()) {
@@ -260,6 +281,135 @@ void InferenceScheduler::init_cache_info_(int slot_id, model_input_t &input) {
                                  lookup_rows.begin(), lookup_rows.end());
   input.cache_write_rows.insert(input.cache_write_rows.end(),
                                 write_rows.begin(), write_rows.end());
+}
+
+StreamStatus InferenceScheduler::get_seq_status_(const std::string &token,
+                                                 seq_info_t &current_seq,
+                                                 std::string &emitted) {
+  auto config = ConfigManager::get_config();
+  const bool hit_eos = tokenizer_.is_stop_token(token);
+  emitted = token;
+
+  if (hit_eos) {
+    // End-of-sequence markers are never part of the visible content.
+    emitted.clear();
+    return StreamStatus::EOS;
+  }
+
+  if (!current_seq.stop.empty()) {
+    const std::string combined = current_seq.out_str + token;
+    size_t stop_pos = std::string::npos;
+    for (const auto &sequence : current_seq.stop) {
+      const size_t pos = combined.find(sequence);
+      if (pos != std::string::npos &&
+          (stop_pos == std::string::npos || pos < stop_pos)) {
+        stop_pos = pos;
+      }
+    }
+    if (stop_pos != std::string::npos) {
+      // Keep only the text that precedes the stop sequence; the handler holds
+      // back enough bytes that none of it was streamed already.
+      const size_t prefix = current_seq.out_str.size();
+      if (stop_pos > prefix) {
+        emitted = combined.substr(prefix, stop_pos - prefix);
+      } else {
+        emitted.clear();
+      }
+      current_seq.out_str = combined.substr(0, stop_pos);
+      return StreamStatus::EOS;
+    }
+  }
+
+  const bool hit_max_tokens =
+      current_seq.out_tokens.size() + 1 >= current_seq.max_tokens ||
+      current_seq.out_tokens.size() + 1 >= config.max_tokens;
+  if (hit_max_tokens) {
+    return StreamStatus::MAX_TOKENS_REACHED;
+  }
+  if (current_seq.past_tokens >= config.max_ctx) {
+    return StreamStatus::MAX_CTX_REACHED;
+  }
+  return StreamStatus::CONTINUE;
+}
+
+bool InferenceScheduler::update_seq_(
+    int slot_id, const std::pair<uint64_t, float> &sample,
+    std::chrono::steady_clock::time_point &computed_time) {
+  events::EventDispatcher &dispatcher = events::EventDispatcher::get_instance();
+  auto &current_seq = seq_list_[slot_id];
+  current_seq->past_tokens += current_seq->seq_len;
+  std::string token = tokenizer_.decode(sample.first);
+  LOG_DBG("token decoded: seq_id=%s pos=%zu token_id=%" PRIu64 " prob=%.4f\n",
+          current_seq->seq_id.c_str(), current_seq->past_tokens - 1,
+          sample.first, sample.second);
+
+  const auto &config = zinferlm::ConfigManager::get_config();
+  const bool prefill_done =
+      current_seq->past_tokens >= current_seq->inp_tokens.size();
+
+  if (!prefill_done) {
+    return false;
+  }
+
+  ++current_seq->generated_tokens;
+
+  if (current_seq->status != SeqStatus::DECODE) {
+    current_seq->status = SeqStatus::DECODE;
+    --prefill_count_;
+    current_seq->last_token_time = computed_time;
+    metrics_.scheduled_sequences->Add({{"status", "decode"}})
+        .Set(active_seq_count_ - prefill_count_);
+    metrics_.scheduled_sequences->Add({{"status", "prefill"}})
+        .Set(prefill_count_);
+
+    metrics_.ttft->Observe(
+        std::chrono::duration<double>(current_seq->last_token_time -
+                                      current_seq->creation_time)
+            .count());
+    metrics_.prefill_latency->Observe(
+        std::chrono::duration<double>(current_seq->last_token_time -
+                                      current_seq->scheduled_time)
+            .count());
+    LOG_INF("prefill completed: seq_id=%s prompt_tokens=%zu, entering "
+            "DECODE\n",
+            current_seq->seq_id.c_str(), current_seq->inp_tokens.size());
+  } else {
+    metrics_.itl->Observe(std::chrono::duration<double>(
+                              computed_time - current_seq->last_token_time)
+                              .count());
+    current_seq->last_token_time = computed_time;
+  }
+  std::string emitted;
+  StreamStatus status = get_seq_status_(token, *current_seq, emitted);
+
+  metrics_.total_tokens_generated->Add({}).Increment();
+
+  if (!emitted.empty()) {
+    dispatcher.dispatch(
+        current_seq->seq_id, events::InferenceEvent::TOKEN_GENERATED,
+        events::token_generated_event_t{.seq_id = current_seq->seq_id,
+                                        .token = emitted,
+                                        .pos = current_seq->past_tokens - 1});
+  }
+
+  if (status != StreamStatus::CONTINUE) {
+    LOG_INF("generation completed: seq_id=%s tokens=%zu reason=%s\n",
+            current_seq->seq_id.c_str(), current_seq->past_tokens,
+            status == StreamStatus::EOS ? "EOS" : "MAX_TOKENS");
+    dispatcher.dispatch(
+        current_seq->seq_id, events::InferenceEvent::GENERATION_COMPLETED,
+        events::generation_completed_event_t{
+            .status = status,
+            .num_tokens = current_seq->past_tokens,
+            .prompt_tokens = current_seq->inp_tokens.size(),
+            .completion_tokens = current_seq->generated_tokens});
+    return true;
+  } else {
+    current_seq->out_tokens.push_back(sample.first);
+    current_seq->out_str += token;
+  }
+
+  return false;
 }
 
 void InferenceScheduler::step_() {
@@ -285,7 +435,6 @@ void InferenceScheduler::step_() {
     total_tokens += seq_list_[slot]->seq_len;
     total_filled += seq_list_[slot]->past_tokens + seq_list_[slot]->seq_len;
   }
-  total_tokens_in_batch_ += total_filled;
   input.causal_mask.resize(total_tokens * total_filled);
   build_causal_mask_(input, total_filled);
   LOG_DBG("step: batch=%zu tokens=%zu filled=%zu\n", active_slots_.size(),
@@ -309,55 +458,13 @@ void InferenceScheduler::step_() {
     int slot_id = active_slots_[i];
     auto &current_seq = seq_list_[slot_id];
     auto sample_config = seq_list_[slot_id]->sample_config;
-    Sampler sampler(sample_config);
+    Sampler sampler(sample_config, &seq_list_[slot_id]->rng);
     std::span<const float> logits(res.first.data() + i * res.second,
                                   res.second);
     auto sample = sampler.sample(logits);
-    current_seq->past_tokens += current_seq->seq_len;
-    std::string token = tokenizer_.decode(sample.first);
-    LOG_DBG("token decoded: seq_id=%s pos=%zu token_id=%" PRIu64 " prob=%.4f\n",
-            current_seq->seq_id.c_str(), current_seq->past_tokens - 1,
-            sample.first, sample.second);
-    if (tokenizer_.is_stop_token(token) ||
-        current_seq->past_tokens >= current_seq->max_tokens) {
-      StreamStatus status = StreamStatus::MAX_CTX_REACHED;
-      if (tokenizer_.is_stop_token(token)) {
-        status = StreamStatus::EOS;
-      }
-      LOG_INF("generation completed: seq_id=%s tokens=%zu reason=%s\n",
-              current_seq->seq_id.c_str(), current_seq->past_tokens,
-              status == StreamStatus::EOS ? "EOS" : "MAX_TOKENS");
-      dispatcher.dispatch(
-          current_seq->seq_id, events::InferenceEvent::GENERATION_COMPLETED,
-          events::generation_completed_event_t{
-              .status = status, .num_tokens = current_seq->past_tokens});
+    bool is_completed = update_seq_(slot_id, sample, now);
+    if (is_completed) {
       finished_slots.push_back(slot_id);
-    } else if (current_seq->past_tokens >= current_seq->inp_tokens.size()) {
-      if (current_seq->status != SeqStatus::DECODE) {
-        current_seq->status = SeqStatus::DECODE;
-        current_seq->last_token_time = std::chrono::steady_clock::now();
-        metrics_.ttft->Observe(
-            std::chrono::duration<double>(current_seq->last_token_time -
-                                          current_seq->scheduled_time)
-                .count());
-        LOG_INF("prefill completed: seq_id=%s prompt_tokens=%zu, entering "
-                "DECODE\n",
-                current_seq->seq_id.c_str(), current_seq->inp_tokens.size());
-      } else {
-        metrics_.itl->Observe(
-            std::chrono::duration<double>(now - current_seq->last_token_time)
-                .count());
-        current_seq->last_token_time = now;
-      }
-
-      dispatcher.dispatch(
-          current_seq->seq_id, events::InferenceEvent::TOKEN_GENERATED,
-          events::token_generated_event_t{.seq_id = current_seq->seq_id,
-                                          .token = token,
-                                          .pos = current_seq->past_tokens - 1});
-      metrics_.total_tokens_generated->Add({}).Increment();
-      current_seq->out_tokens.push_back(sample.first);
-      current_seq->out_str += token;
     }
   }
   for (int slot_id : finished_slots) {
@@ -374,10 +481,10 @@ void InferenceScheduler::submit(seq_info_t &&seq) {
     } else {
       LOG_INF("sequence queued: seq_id=%s prompt_tokens=%zu\n",
               seq.seq_id.c_str(), seq.inp_tokens.size());
-      pending_queue_.push(std::move(seq));
-      metrics_.total_requests->Add({}).Increment();
       metrics_.total_input_tokens->Add({}).Increment(seq.inp_tokens.size());
-      metrics_.pending_requests->Add({}).Set(pending_queue_.size());
+      pending_queue_.push(std::move(seq));
+      metrics_.scheduled_sequences->Add({{"status", "pending"}})
+          .Set(pending_queue_.size());
     }
   }
   if (rejected.has_value()) {
@@ -389,20 +496,6 @@ void InferenceScheduler::submit(seq_info_t &&seq) {
 
   cv_.notify_one();
 }
-
-namespace {
-// TTFT: queueing + prefill up to the first generated token.
-const prometheus::Histogram::BucketBoundaries kTtftBuckets{
-    0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0};
-
-// Prefill duration: long prompts can take tens of seconds.
-const prometheus::Histogram::BucketBoundaries kPrefillBuckets{
-    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0};
-
-// Inter-token latency: milliseconds per decoded token.
-const prometheus::Histogram::BucketBoundaries kItlBuckets{
-    0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0};
-} // namespace
 
 void InferenceScheduler::init_metrics() {
   ZinferMetrics &metrics = ZinferMetrics::instance();
@@ -418,21 +511,11 @@ void InferenceScheduler::init_metrics() {
            .Name("zinfer_scheduler_generated_tokens_total")
            .Help("Total tokens generated across all sequences")
            .Register(registry);
-  metrics_.total_requests =
-      &prometheus::BuildCounter()
-           .Name("zinfer_scheduler_requests_total")
-           .Help("Total inference requests submitted to the scheduler")
-           .Register(registry);
 
-  metrics_.active_sequence =
+  metrics_.scheduled_sequences =
       &prometheus::BuildGauge()
-           .Name("zinfer_scheduler_active_sequences")
+           .Name("zinfer_scheduler_scheduled_sequences")
            .Help("Sequences currently in prefill or decode")
-           .Register(registry);
-  metrics_.pending_requests =
-      &prometheus::BuildGauge()
-           .Name("zinfer_scheduler_pending_requests")
-           .Help("Sequences queued and waiting for a batch slot")
            .Register(registry);
 
   metrics_.ttft =
@@ -441,21 +524,20 @@ void InferenceScheduler::init_metrics() {
            .Help("Time from submission to first generated token, in "
                  "seconds")
            .Register(registry)
-           .Add({}, kTtftBuckets);
-
-  metrics_.request_duration =
-      &prometheus::BuildHistogram()
-           .Name("zinfer_scheduler_request_duration_seconds")
-           .Help("Time spent in for each request end-to-end, in seconds")
-           .Register(registry)
-           .Add({}, kPrefillBuckets);
+           .Add({}, kTtftBucketsSec);
 
   metrics_.itl = &prometheus::BuildHistogram()
                       .Name("zinfer_scheduler_itl_seconds")
                       .Help("Inter-token latency between consecutive decoded "
                             "tokens, in seconds")
                       .Register(registry)
-                      .Add({}, kItlBuckets);
+                      .Add({}, kItlBucketsSec);
+  metrics_.prefill_latency =
+      &prometheus::BuildHistogram()
+           .Name("zinfer_scheduler_prefill_latency_seconds")
+           .Help("Duration for completing prefill in seconds")
+           .Register(registry)
+           .Add({}, kPrefillLatencyBucketsSec);
 }
 } // namespace internal
 } // namespace zinferlm

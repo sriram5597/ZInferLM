@@ -3,15 +3,25 @@
 #include <memory>
 #include <mutex>
 
+#include <zinferlm/export.h>
+
 namespace zinferlm {
 struct config_t {
+  /*
+  size_t prefill_chunk_size = 192;
+  size_t max_tokens = 512;
+  size_t max_ctx = 1024;
+  size_t max_batched_tokens_per_step = 16;
+  float mem_util = 0.5;
+  */
   size_t prefill_chunk_size = 512;
-  size_t max_tokens = 4096;
-  size_t max_ctx = 8192;
-  size_t max_batches = 16;
+  size_t max_tokens = 512;
+  size_t max_ctx = 1024;
+  size_t max_batched_tokens_per_step = 4;
+  float mem_util = 0.02;
 };
 
-class ConfigManager {
+class ZINFERLM_API ConfigManager {
 private:
   const config_t config_;
 

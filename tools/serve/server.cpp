@@ -25,6 +25,8 @@
 #include <boost/json/serialize.hpp>
 #include <boost/json/value.hpp>
 #include <boost/system/detail/error_code.hpp>
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <csignal>
 #include <cstddef>
@@ -40,6 +42,7 @@
 
 #include "handlers.hpp"
 #include "logging/log.h"
+#include "openai_protocol.hpp"
 #include "server.hpp"
 
 namespace beast = boost::beast;
@@ -47,6 +50,9 @@ namespace http = beast::http;
 namespace net = boost::asio;
 using tcp = net::ip::tcp;
 namespace json = boost::json;
+
+// The React UI is built into tools/serve/web/dist by `npm run build`.
+static constexpr const char *kWebRoot = "tools/serve/web/dist";
 
 static std::string read_file(const std::string &path) {
   std::ifstream file(path, std::ios::binary);
@@ -56,6 +62,32 @@ static std::string read_file(const std::string &path) {
   std::ostringstream buffer;
   buffer << file.rdbuf();
   return buffer.str();
+}
+
+static std::string mime_type_for(const std::string &path) {
+  const auto dot = path.find_last_of('.');
+  if (dot == std::string::npos) {
+    return "application/octet-stream";
+  }
+  std::string ext = path.substr(dot + 1);
+  std::transform(ext.begin(), ext.end(), ext.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+  if (ext == "html") return "text/html";
+  if (ext == "js" || ext == "mjs") return "application/javascript";
+  if (ext == "css") return "text/css";
+  if (ext == "json" || ext == "map") return "application/json";
+  if (ext == "svg") return "image/svg+xml";
+  if (ext == "png") return "image/png";
+  if (ext == "jpg" || ext == "jpeg") return "image/jpeg";
+  if (ext == "gif") return "image/gif";
+  if (ext == "webp") return "image/webp";
+  if (ext == "ico") return "image/x-icon";
+  if (ext == "woff") return "font/woff";
+  if (ext == "woff2") return "font/woff2";
+  if (ext == "ttf") return "font/ttf";
+  if (ext == "txt") return "text/plain";
+  return "application/octet-stream";
 }
 
 Listener::Listener(net::io_context &ioc, tcp::endpoint endpoint)
@@ -122,6 +154,18 @@ void Session::run() {
 void Session::do_read_() {
   auto self = shared_from_this();
   req_ = {};
+
+  // Reset per-request streaming state here, not in initiate_streaming(): this
+  // runs on the strand before the handler, so chunks produced by the
+  // scheduler thread while the handler is still executing are never dropped.
+  {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    std::queue<stream_chunk_t> empty;
+    streaming_queue_.swap(empty);
+  }
+  header_sent_ = false;
+  is_writing_ = false;
+
   stream_.expires_after(std::chrono::seconds(30));
   http::async_read(
       stream_, buffer_, req_,
@@ -141,50 +185,103 @@ void Session::do_read_() {
 }
 
 void Session::handle_request_() {
-  if (req_.method() == http::verb::get &&
-      (req_.target() == "/" || req_.target() == "/index.html")) {
-    std::string html = read_file("tools/serve/web/index.html");
-    if (html.empty()) {
-      send_html_response_(http::status::not_found,
-                          "<html><body><h1>404 Not Found</h1></body></html>");
-    } else {
-      send_html_response_(http::status::ok, html);
-    }
-    return;
-  }
-
-  if (req_.method() == http::verb::get) {
-    if (req_.target() == "/health") {
-      health_check(*this);
-    }
-    if (req_.target() == "/metrics") {
-      scrape_metrics(*this);
-    }
-  }
-  if (req_.method() == http::verb::post) {
-    auto content_type = req_[http::field::content_type];
-    if (content_type.find("application/json") == content_type.npos) {
-      send_json_response(http::status::unsupported_media_type,
-                         {"error", "Expected content type: application/json"});
+  try {
+    if (req_.method() == http::verb::get) {
+      const std::string target(req_.target());
+      if (target == "/" || target == "/index.html") {
+        std::string html = read_file(std::string(kWebRoot) + "/index.html");
+        if (html.empty()) {
+          send_html_response_(
+              http::status::service_unavailable,
+              "<html><body><h1>UI not built</h1><p>Run "
+              "<code>cd tools/serve/web &amp;&amp; npm install &amp;&amp; "
+              "npm run build</code>, then restart the server.</p></body></html>");
+        } else {
+          send_html_response_(http::status::ok, std::move(html));
+        }
+        return;
+      }
+      if (target == "/health") {
+        health_check(*this);
+        return;
+      }
+      if (target == "/metrics") {
+        scrape_metrics(*this);
+        return;
+      }
+      if (target.rfind("/assets/", 0) == 0) {
+        serve_web_asset_(target);
+        return;
+      }
+      send_json_response(
+          http::status::not_found,
+         zinferlm::serve::error_body("Unknown route: " + target,
+                            "not_found_error"));
       return;
     }
+
+    if (req_.method() != http::verb::post) {
+      send_json_response(
+          http::status::method_not_allowed,
+         zinferlm::serve::error_body("Method not allowed for " +
+                                std::string(req_.target()),
+                            "invalid_request_error"));
+      return;
+    }
+
+    if (req_.target() != "/v1/chat/completions") {
+      send_json_response(
+          http::status::not_found,
+         zinferlm::serve::error_body("Unknown route: " + std::string(req_.target()),
+                            "not_found_error"));
+      return;
+    }
+
+    auto content_type = req_[http::field::content_type];
+    if (content_type.find("application/json") == content_type.npos) {
+      send_json_response(
+          http::status::unsupported_media_type,
+         zinferlm::serve::error_body("Expected content type: application/json",
+                            "invalid_request_error"));
+      return;
+    }
+
     boost::system::error_code ec;
     json::value body = json::parse(req_.body(), ec);
     if (ec) {
-      send_json_response(http::status::bad_request,
-                         {"error", "Parse error: " + ec.message()});
+      send_json_response(
+          http::status::bad_request,
+         zinferlm::serve::error_body("Parse error: " + ec.message(),
+                            "invalid_request_error"));
       return;
     }
-    if (req_.target() == "/v1/chat/completions") {
-      chat_completion(*this, body.as_object());
+    if (!body.is_object()) {
+      send_json_response(
+          http::status::bad_request,
+         zinferlm::serve::error_body("Request body must be a JSON object",
+                            "invalid_request_error"));
+      return;
     }
+
+    chat_completion(*this, body.as_object());
+  } catch (const std::exception &e) {
+    // A handler must never let an exception escape into the io_context.
+    LOG_ERR("Request handling failed: %s\n", e.what());
+    send_json_response(
+        http::status::internal_server_error,
+       zinferlm::serve::error_body(std::string("Internal error: ") + e.what(),
+                          "server_error"));
+  } catch (...) {
+    LOG_ERR("Request handling failed with an unknown error\n");
+    send_json_response(http::status::internal_server_error,
+                      zinferlm::serve::error_body("Internal error", "server_error"));
   }
 }
 
 void Session::send_json_response(http::status status, json::value payload) {
   auto res = std::make_shared<http::response<http::string_body>>(
-      http::status::ok, req_.version());
-  res->set(http::field::server, "Boost.Beast Server");
+      status, req_.version());
+  res->set(http::field::server, "zinferlm-server");
   res->set(http::field::content_type, "application/json");
   res->keep_alive(req_.keep_alive());
   res->body() = json::serialize(payload);
@@ -194,8 +291,8 @@ void Session::send_json_response(http::status status, json::value payload) {
 
 void Session::send_text_response(http::status status, std::string payload) {
   auto res = std::make_shared<http::response<http::string_body>>(
-      http::status::ok, req_.version());
-  res->set(http::field::server, "Boost.Beast Server");
+      status, req_.version());
+  res->set(http::field::server, "zinferlm-server");
   res->set(http::field::content_type, "text/plain");
   res->keep_alive(req_.keep_alive());
   res->body() = payload;
@@ -206,10 +303,10 @@ void Session::send_text_response(http::status status, std::string payload) {
 void Session::initiate_streaming() {
   // The SSE header is actually written inside flush_streaming_queue_ (gated by
   // header_sent_), so it is serialized with the data chunks on the strand.
-  net::post(strand_, [self = shared_from_this()] {
-    self->header_sent_ = false;
-    self->flush_streaming_queue_();
-  });
+  // Do not reset or clear anything here: producers may already have queued
+  // chunks while the request handler was still running on this strand.
+  net::post(strand_,
+            [self = shared_from_this()] { self->flush_streaming_queue_(); });
 }
 
 void Session::send_html_response_(http::status status, std::string body) {
@@ -217,6 +314,35 @@ void Session::send_html_response_(http::status status, std::string body) {
       status, req_.version());
   res->set(http::field::server, "Boost.Beast Server");
   res->set(http::field::content_type, "text/html");
+  res->keep_alive(req_.keep_alive());
+  res->body() = std::move(body);
+  res->prepare_payload();
+  send_response_(res);
+}
+
+void Session::serve_web_asset_(const std::string &target) {
+  // Only serve plain files from the build directory. Reject traversal.
+  if (target.empty() || target.front() != '/' ||
+      target.find("..") != std::string::npos) {
+    send_json_response(http::status::not_found,
+                       zinferlm::serve::error_body("Not found: " + target,
+                                                   "not_found_error"));
+    return;
+  }
+
+  std::string path = std::string(kWebRoot) + target;
+  std::string body = read_file(path);
+  if (body.empty()) {
+    send_json_response(http::status::not_found,
+                       zinferlm::serve::error_body("Not found: " + target,
+                                                   "not_found_error"));
+    return;
+  }
+
+  auto res = std::make_shared<http::response<http::string_body>>(
+      http::status::ok, req_.version());
+  res->set(http::field::server, "zinferlm-server");
+  res->set(http::field::content_type, mime_type_for(path));
   res->keep_alive(req_.keep_alive());
   res->body() = std::move(body);
   res->prepare_payload();
@@ -245,28 +371,24 @@ void Session::send_response_(
   });
 }
 
-std::string Session::make_chunk_(std::string raw_string) {
-  std::ostringstream str_stream;
-  str_stream << std::hex << raw_string.size() << "\r\n" << raw_string << "\r\n";
-  return str_stream.str();
-}
-
-void Session::stream_json_message(json::value payload, bool is_end) {
+void Session::stream_json_message(json::value payload) {
   std::string raw_string = "data: " + json::serialize(payload) + "\n\n";
-  if (is_end) {
-    raw_string += "data: [DONE]\n\n";
-  }
-  std::string chunked_bytes = make_chunk_(raw_string);
-  if (is_end) {
-    chunked_bytes += "0\r\n\r\n";
-  }
 
   {
     std::lock_guard<std::mutex> lock(queue_mutex_);
-    streaming_queue_.push(std::move(chunked_bytes));
+    streaming_queue_.push({std::move(raw_string), false});
   }
 
   // Wake the ASIO loop from any thread. The socket is never touched here.
+  net::post(strand_,
+            [self = shared_from_this()] { self->flush_streaming_queue_(); });
+}
+
+void Session::end_stream() {
+  {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    streaming_queue_.push({"data: [DONE]\n\n", true});
+  }
   net::post(strand_,
             [self = shared_from_this()] { self->flush_streaming_queue_(); });
 }
@@ -285,7 +407,7 @@ void Session::flush_streaming_queue_() {
     res->set(http::field::server, "zinferlm-server");
     res->set(http::field::content_type, "text/event-stream");
     res->set(http::field::cache_control, "no-cache");
-    res->set(http::field::connection, "keep-alive");
+    res->keep_alive(req_.keep_alive());
     res->chunked(true);
 
     auto sr =
@@ -308,40 +430,61 @@ void Session::flush_streaming_queue_() {
     return;
   }
 
-  std::string current_chunk;
+  stream_chunk_t current;
   {
     std::lock_guard<std::mutex> lock(queue_mutex_);
     if (streaming_queue_.empty()) {
       return;
     }
-    current_chunk = std::move(streaming_queue_.front());
+    current = std::move(streaming_queue_.front());
     streaming_queue_.pop();
   }
+
+  // Wrap the SSE payload in HTTP chunked-transfer framing:
+  //   <hex-size>\r\n<payload>\r\n
+  // The terminating message is followed by the zero-length chunk. The header
+  // serializer only writes headers, so all body framing is done here.
+  {
+    std::ostringstream framed;
+    framed << std::hex << current.bytes.size() << "\r\n" << current.bytes
+           << "\r\n";
+    if (current.final) {
+      framed << "0\r\n\r\n";
+    }
+    current.bytes = framed.str();
+  }
+
+  // Keep the framed bytes alive for the duration of the async write.
+  auto payload = std::make_shared<std::string>(std::move(current.bytes));
+  const bool final = current.final;
 
   is_writing_ = true;
   stream_.expires_after(std::chrono::seconds(30));
 
   net::async_write(
-      stream_, net::buffer(current_chunk),
-      net::bind_executor(strand_, [self = shared_from_this(), current_chunk](
-                                      beast::error_code ec, std::size_t) {
-        if (ec) {
-          LOG_DBG("Client disconnected midstream: %s\n", ec.message().c_str());
-          self->is_writing_ = false;
-          self->do_close_();
-          return;
-        }
-        self->is_writing_ = false;
-        if (current_chunk.find("0\r\n\r\n") != std::string::npos) {
-          if (self->req_.keep_alive()) {
-            self->do_read_();
-          } else {
-            self->do_close_();
-          }
-          return;
-        }
-        self->flush_streaming_queue_();
-      }));
+      stream_, net::buffer(*payload),
+      net::bind_executor(
+          strand_,
+          [self = shared_from_this(), payload, final](beast::error_code ec,
+                                                      std::size_t) {
+            if (ec) {
+              LOG_DBG("Client disconnected midstream: %s\n",
+                      ec.message().c_str());
+              self->is_writing_ = false;
+              self->do_close_();
+              return;
+            }
+            self->is_writing_ = false;
+            if (final) {
+              if (self->req_.keep_alive()) {
+                self->do_read_();
+              } else {
+                self->do_close_();
+              }
+              return;
+            }
+            self->flush_streaming_queue_();
+          }));
 }
 
 void Session::do_close_() {

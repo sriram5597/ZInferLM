@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <future>
 #include <memory>
@@ -12,11 +13,13 @@
 #include <prometheus/histogram.h>
 #include <queue>
 #include <string>
+#include <vector>
 
 #include "inference/inference.h"
 #include "kv_cache/cache.h"
 #include "sampling/samplers.h"
 #include "worker/worker.hpp"
+#include "zinferlm/tokenizer.h"
 
 namespace zinferlm {
 namespace internal {
@@ -26,10 +29,14 @@ struct inference_task_t {
   sampler_params_t sample_config;
   std::string input;
   uint64_t max_tokens;
+  std::vector<std::string> stop;
+  std::optional<uint64_t> seed;
+  std::chrono::steady_clock::time_point creation_time = std::chrono::steady_clock::now();
 };
 
 struct inference_worker_metrics_t {
   prometheus::Histogram* tokenizer_duration;
+  prometheus::Family<prometheus::Counter> *total_requests;
 };
 
 class InferenceWorker : public Worker<inference_task_t, std::string> {
@@ -46,6 +53,8 @@ private:
   std::vector<int32_t> tokenize(const std::string &task_id, std::string input);
 
   void init_metrics();
+public:
+  void increment_requests_count();
 };
 
 } // namespace internal

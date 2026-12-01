@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <future>
+#include <optional>
 #include <queue>
 #include <string>
 #include <thread>
@@ -21,6 +22,10 @@ struct chat_params_t {
   float temperature;
   uint32_t top_k;
   float top_p;
+  // Sequences that terminate generation; matched against the decoded text.
+  std::vector<std::string> stop;
+  // When set, sampling for this request is reproducible.
+  std::optional<uint64_t> seed;
 };
 
 class ChatMessage {

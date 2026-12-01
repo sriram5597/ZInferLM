@@ -101,10 +101,8 @@ zinferlm::model_info_t GGUFLoader::info() const {
 zinferlm::model_config_t GGUFLoader::model_config() const {
   zinferlm::model_config_t config;
   config.nheads = get_metadata("qwen2.attention.head_count")->value<uint32_t>();
-  config.nkv =
-      get_metadata("qwen2.attention.head_count_kv")->value<uint32_t>();
-  config.rope_freq_base =
-      get_metadata("qwen2.rope.freq_base")->value<float>();
+  config.nkv = get_metadata("qwen2.attention.head_count_kv")->value<uint32_t>();
+  config.rope_freq_base = get_metadata("qwen2.rope.freq_base")->value<float>();
   config.embedding_dim =
       get_metadata("qwen2.embedding_length")->value<uint32_t>();
   config.n_blocks = get_metadata("qwen2.block_count")->value<uint32_t>();
@@ -164,13 +162,13 @@ std::vector<zinferlm::tensor_info_t> GGUFLoader::tensor_info() const {
   std::vector<zinferlm::tensor_info_t> tinfo_list;
   for (auto &&ele : tensors) {
     auto &&t = ele.second;
-    tinfo_list.push_back(zinferlm::tensor_info_t{
-        .name = t->name->to_string(),
-        .type_name = ggml_type_name(*t->dtype),
-        .type_id = static_cast<uint32_t>(*t->dtype),
-        .n_dim = *t->n_dimensions,
-        .data_offset = *t->offset,
-        .dimensions = t->dimensions});
+    tinfo_list.push_back(
+        zinferlm::tensor_info_t{.name = t->name->to_string(),
+                                .type_name = ggml_type_name(*t->dtype),
+                                .type_id = static_cast<uint32_t>(*t->dtype),
+                                .n_dim = *t->n_dimensions,
+                                .data_offset = *t->offset,
+                                .dimensions = t->dimensions});
   }
   return tinfo_list;
 }
@@ -179,13 +177,12 @@ zinferlm::tensor_info_t GGUFLoader::tensor_info(std::string name) const {
   const auto &it = tensors.find(name);
   if (it != tensors.end()) {
     TensorInfo *t = it->second.get();
-    return zinferlm::tensor_info_t{
-        .name = t->name->to_string(),
-        .type_name = ggml_type_name(*t->dtype),
-        .type_id = static_cast<uint32_t>(*t->dtype),
-        .n_dim = *t->n_dimensions,
-        .data_offset = *t->offset,
-        .dimensions = t->dimensions};
+    return zinferlm::tensor_info_t{.name = t->name->to_string(),
+                                   .type_name = ggml_type_name(*t->dtype),
+                                   .type_id = static_cast<uint32_t>(*t->dtype),
+                                   .n_dim = *t->n_dimensions,
+                                   .data_offset = *t->offset,
+                                   .dimensions = t->dimensions};
   }
   return zinferlm::tensor_info_t{};
 }
@@ -193,7 +190,8 @@ zinferlm::tensor_info_t GGUFLoader::tensor_info(std::string name) const {
 uint64_t GGUFLoader::get_tensor_count() const { return header->tensor_count; }
 
 void *GGUFLoader::get_tensor_ptr(uint64_t offset) const {
-  return tensor_base_ptr_ + offset;
+  return reinterpret_cast<void *>(reinterpret_cast<uint64_t>(tensor_base_ptr_) +
+                                  offset);
 }
 
 } // namespace internal

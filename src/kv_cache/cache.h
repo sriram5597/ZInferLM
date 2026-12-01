@@ -55,6 +55,7 @@ private:
   int block_size_;
   size_t blocks_used_;
   size_t size_per_block_ = 0;
+  size_t total_blocks_ = 0;
   ggml_type dtype_;
   ggml_cgraph *gf_;
   ggml_backend* backend_;
@@ -71,15 +72,17 @@ private:
   int alloc_block();
 
   void init_metrics();
+  void create_pool_();
 
 public:
-  KVCache(ggml_backend *backend, int ctx_len, int layers, int n_kv, int d_head,
-          ggml_type type = GGML_TYPE_F16, bool measure_only = false);
+  KVCache(ggml_backend *backend, int layers, int n_kv, int d_head,
+          ggml_type type = GGML_TYPE_F16);
+  size_t reserve_memory(size_t available_memory, bool dry_run = false);
 
   KVCache(const KVCache &c) = delete;
   KVCache &operator=(const KVCache &) = delete;
 
-  size_t size() const { return size_per_block_ * blocks_count(); }
+  size_t size() const { return size_per_block_ * total_blocks_; }
 
   std::vector<ggml_tensor *> tensors() const;
 
@@ -94,7 +97,6 @@ public:
                 ggml_tensor *write_rows);
   std::pair<ggml_tensor *, ggml_tensor *>
   get_slice(ggml_context *graph_ctx, int layer, ggml_tensor *lookup_rows);
-  size_t blocks_count() const;
 };
 } // namespace internal
 } // namespace zinferlm

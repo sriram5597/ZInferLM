@@ -4,6 +4,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <prometheus/counter.h>
 #include <prometheus/gauge.h>
 #include <prometheus/histogram.h>
 #include <string>
@@ -34,15 +35,26 @@ void InferenceWorker::init_metrics() {
            .Help("Duration of tokenizing input tokens in seconds")
            .Register(metrics.get_registry())
            .Add({}, prometheus::Histogram::BucketBoundaries{
-                        0.1, 0.25, 0.5, 0.75, 1, 2, 3, 4, 5});
+                        0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5,
+                        1.0, 2.5, 5.0});
+  metrics_.total_requests = &prometheus::BuildCounter()
+                                 .Name("zinfer_worker_requests_total")
+                                 .Help("Total number of incoming requests")
+                                 .Register(metrics.get_registry());
 }
 
 std::vector<int32_t> InferenceWorker::tokenize(const std::string &task_id,
                                                std::string input) {
-  Tokenizer tokenizer = Tokenizer::for_model(zinferlm::Model::instance());
+  thread_local Tokenizer tokenizer =
+      Tokenizer::for_model(zinferlm::Model::instance());
+
   LOG_INF("tokenizer started: task_id=%s input_chars=%zu\n", task_id.c_str(),
           input.size());
-  std::vector<int32_t> tokens = tokenizer.tokenize(input);
+  std::vector<int32_t> tokens;
+  {
+    ScopedObserver observer(*metrics_.tokenizer_duration);
+    tokens = tokenizer.tokenize(input);
+  }
   LOG_INF("tokenizer completed: task_id=%s tokens=%zu\n", task_id.c_str(),
           tokens.size());
   if (tokens.empty()) {
@@ -78,7 +90,6 @@ void InferenceWorker::execute_task_() {
 
   std::vector<int32_t> tokens;
   try {
-    ScopedObserver observer(*metrics_.tokenizer_duration);
     tokens = tokenize(task.first.task_id, task.first.input);
   } catch (...) {
     // Keep the failure inside the task's future: an exception escaping a
@@ -94,7 +105,14 @@ void InferenceWorker::execute_task_() {
                          .max_tokens = task.first.max_tokens,
                          .sample_config = task.first.sample_config,
                          .promise = std::move(task.second),
-                         .inp_tokens = tokens};
+                         .inp_tokens = tokens,
+                         .creation_time = task.first.creation_time,
+                         .stop = std::move(task.first.stop),
+                         .seed = task.first.seed};
+
+  if (seq_info.seed.has_value()) {
+    seq_info.rng.seed(static_cast<uint32_t>(*seq_info.seed));
+  }
 
   // The promise now belongs to seq_info: if submission throws, seq_info's
   // destructor reports a broken promise to the caller instead of crashing.
@@ -108,6 +126,10 @@ void InferenceWorker::execute_task_() {
     return;
   }
   LOG_INF("task %s submitted to scheduler\n", task.first.task_id.c_str());
+}
+
+void InferenceWorker::increment_requests_count() {
+  metrics_.total_requests->Add({}).Increment();
 }
 } // namespace internal
 } // namespace zinferlm

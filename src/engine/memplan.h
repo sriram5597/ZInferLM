@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <zinferlm/config.hpp>
+#include <zinferlm/export.h>
 
 namespace zinferlm {
 namespace internal {
@@ -43,8 +44,9 @@ struct memory_plan_t {
 
 // Plans memory for `model_path` with `cfg`. Throws std::runtime_error when the
 // file cannot be read or is not a GGUF file.
-memory_plan_t plan_memory(const char *model_path, const config_t &cfg,
-                          bool cpu_only = false);
+ZINFERLM_API memory_plan_t plan_memory(const char *model_path,
+                                       const config_t &cfg,
+                                       bool cpu_only = false);
 
 } // namespace internal
 } // namespace zinferlm

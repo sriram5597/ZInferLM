@@ -24,6 +24,13 @@ namespace net = boost::asio;
 using tcp = net::ip::tcp;
 namespace json = boost::json;
 
+struct stream_chunk_t {
+  std::string bytes;
+  // True only for the terminating chunk; the connection is handed back (or
+  // closed) after it has been written.
+  bool final;
+};
+
 class Session : public std::enable_shared_from_this<Session> {
 private:
   beast::tcp_stream stream_;
@@ -33,13 +40,13 @@ private:
   bool header_sent_ = false;
   http::request<http::string_body> req_;
   beast::flat_buffer buffer_;
-  std::queue<std::string> streaming_queue_;
+  std::queue<stream_chunk_t> streaming_queue_;
   void do_read_();
   void do_close_();
   void handle_request_();
   void send_response_(std::shared_ptr<http::response<http::string_body>> res);
   void send_html_response_(http::status status, std::string body);
-  std::string make_chunk_(std::string raw_string);
+  void serve_web_asset_(const std::string &target);
   void flush_streaming_queue_();
 
 public:
@@ -49,7 +56,8 @@ public:
   void send_json_response(http::status status, json::value payload);
   void send_text_response(http::status statuc, std::string body);
   void initiate_streaming();
-  void stream_json_message(json::value payload, bool is_end);
+  void stream_json_message(json::value payload);
+  void end_stream();
   void run();
 };
 

@@ -14,6 +14,10 @@ build-*/
 model_files/
 CMakeUserPresets.json
 
+# Serve UI (Vite)
+tools/serve/web/node_modules/
+tools/serve/web/dist/
+
 # CLion
 #  JetBrains specific template is maintained in a separate JetBrains.gitignore that can
 #  be found at https://github.com/github/gitignore/blob/main/Global/JetBrains.gitignore

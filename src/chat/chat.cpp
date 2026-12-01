@@ -44,8 +44,11 @@ std::future<std::string> Chat::invoke(std::vector<ChatMessage> &messages,
   internal::inference_task_t task = {.task_id = params.chat_id,
                                      .sample_config = sampler_params,
                                      .input = std::move(chat_message),
-                                     .max_tokens = params.max_tokens};
+                                     .max_tokens = params.max_tokens,
+                                     .stop = params.stop,
+                                     .seed = params.seed};
   worker->add_task(task, std::move(out_promise));
+  worker->increment_requests_count();
   return future;
 }
 

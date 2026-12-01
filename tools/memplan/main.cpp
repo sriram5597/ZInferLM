@@ -78,7 +78,7 @@ void print_table(const zinferlm::internal::memory_plan_t &plan,
               plan.file_type.c_str(), plan.tensor_count);
   std::printf("config        max_ctx=%zu max_tokens=%zu prefill=%zu batches=%zu\n",
               cfg.max_ctx, cfg.max_tokens, cfg.prefill_chunk_size,
-              cfg.max_batches);
+              cfg.max_batched_tokens_per_step);
   std::printf("\n");
 
   std::printf("%-22s %-18s %14s %12s %7s\n", "component", "backend", "bytes",
@@ -116,9 +116,9 @@ void print_json(const zinferlm::internal::memory_plan_t &plan,
   std::printf("  \"file_size\": %zu,\n", plan.file_size);
   std::printf("  \"tensor_count\": %zu,\n", plan.tensor_count);
   std::printf("  \"config\": {\"max_ctx\": %zu, \"max_tokens\": %zu, "
-              "\"prefill_chunk_size\": %zu, \"max_batches\": %zu},\n",
+              "\"prefill_chunk_size\": %zu, \"max_batched_tokens_per_step\": %zu},\n",
               cfg.max_ctx, cfg.max_tokens, cfg.prefill_chunk_size,
-              cfg.max_batches);
+              cfg.max_batched_tokens_per_step);
   std::printf("  \"blocks\": [\n");
   for (size_t i = 0; i < plan.blocks.size(); i++) {
     const auto &block = plan.blocks[i];
@@ -177,7 +177,7 @@ int main(int argc, char *argv[]) {
         return 2;
       }
     } else if (arg == "--batches") {
-      if (!parse_size(take_value("--batches"), cfg.max_batches)) {
+      if (!parse_size(take_value("--batches"), cfg.max_batched_tokens_per_step)) {
         std::fprintf(stderr, "invalid value for --batches\n");
         return 2;
       }
@@ -207,7 +207,7 @@ int main(int argc, char *argv[]) {
     return 1;
   }
 
-  if (cfg.prefill_chunk_size == 0 || cfg.max_batches == 0 ||
+  if (cfg.prefill_chunk_size == 0 || cfg.max_batched_tokens_per_step == 0 ||
       cfg.max_ctx == 0 || cfg.max_tokens == 0) {
     std::fprintf(stderr, "config values must be greater than zero\n");
     return 2;

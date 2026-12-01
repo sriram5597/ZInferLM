@@ -1,6 +1,9 @@
 #pragma once
 
-#include <memory>
+#include <string>
+
+#include <zinferlm/export.h>
+
 namespace zinferlm {
-std::string get_metrics();
+ZINFERLM_API std::string get_metrics();
 } // namespace zinferlm
