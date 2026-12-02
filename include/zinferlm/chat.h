@@ -26,6 +26,7 @@ struct chat_params_t {
   std::vector<std::string> stop;
   // When set, sampling for this request is reproducible.
   std::optional<uint64_t> seed;
+  bool use_template = true;
 };
 
 class ChatMessage {

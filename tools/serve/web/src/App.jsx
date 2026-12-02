@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 
+import CompletionPanel from "./components/CompletionPanel";
 import Composer from "./components/Composer";
 import MessageList from "./components/MessageList";
 import { streamChat } from "./lib/streamChat";
@@ -7,13 +8,20 @@ import { streamChat } from "./lib/streamChat";
 // The server echoes this value back; any non-empty string is accepted.
 const MODEL = "zinferlm";
 
+const TABS = [
+  { id: "chat", label: "Chat" },
+  { id: "completion", label: "Completions" },
+];
+
 let nextMessageId = 0;
 const makeId = () => `m${++nextMessageId}`;
 
 export default function App() {
+  const [mode, setMode] = useState("chat");
   const [messages, setMessages] = useState([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef(null);
+  const completionRef = useRef(null);
 
   const send = useCallback(
     async (text) => {
@@ -76,27 +84,63 @@ export default function App() {
   }, []);
 
   const clear = useCallback(() => {
+    if (mode === "completion") {
+      completionRef.current?.reset();
+      return;
+    }
     abortRef.current?.abort();
     abortRef.current = null;
     setMessages([]);
     setIsStreaming(false);
-  }, []);
+  }, [mode]);
 
   return (
     <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-3 p-4">
-      <header className="flex items-center justify-between">
-        <h1 className="text-lg font-semibold">ZInferLM Chat</h1>
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <h1 className="text-lg font-semibold">ZInferLM</h1>
+          <div className="flex rounded-lg border border-line bg-panel-2 p-0.5 text-sm">
+            {TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setMode(tab.id)}
+                className={`rounded-md px-3 py-1.5 transition-colors ${
+                  mode === tab.id
+                    ? "bg-accent text-white"
+                    : "text-muted hover:text-foreground"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
         <button
           type="button"
           onClick={clear}
           className="rounded-lg border border-line bg-panel-2 px-3.5 py-2 text-sm text-foreground transition-colors hover:bg-[#262c38]"
         >
-          Clear conversation
+          {mode === "chat" ? "Clear conversation" : "Clear completion"}
         </button>
       </header>
 
-      <MessageList messages={messages} isStreaming={isStreaming} />
-      <Composer onSend={send} onStop={stop} isStreaming={isStreaming} />
+      <div
+        className={
+          mode === "chat" ? "flex min-h-0 flex-1 flex-col gap-3" : "hidden"
+        }
+      >
+        <MessageList messages={messages} isStreaming={isStreaming} />
+        <Composer onSend={send} onStop={stop} isStreaming={isStreaming} />
+      </div>
+
+      <div
+        className={
+          mode === "completion" ? "flex min-h-0 flex-1 flex-col" : "hidden"
+        }
+      >
+        <CompletionPanel ref={completionRef} model={MODEL} />
+      </div>
     </div>
   );
 }

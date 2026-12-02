@@ -48,7 +48,8 @@ std::vector<float> Sampler::softmax_(std::span<const float> logits) {
   return p;
 }
 
-std::pair<uint64_t, float> Sampler::top_k_sample_(std::span<const float> logits) {
+std::pair<uint64_t, float>
+Sampler::top_k_sample_(std::span<const float> logits) {
   size_t k = std::min<size_t>(top_k_, logits.size());
   std::vector<float> vals(logits.begin(), logits.end());
   std::partial_sort(vals.begin(), vals.begin() + k, vals.end(),
@@ -74,7 +75,8 @@ std::pair<uint64_t, float> Sampler::top_k_sample_(std::span<const float> logits)
   return std::pair<uint64_t, float>{logits.size() - 1, probs.back()};
 }
 
-std::pair<uint64_t, float> Sampler::top_p_sample_(std::span<const float> logits) {
+std::pair<uint64_t, float>
+Sampler::top_p_sample_(std::span<const float> logits) {
   auto probs = softmax_(logits);
   std::vector<std::pair<uint64_t, float>> prob_pairs;
   for (size_t i = 0; i < probs.size(); i++) {
@@ -106,7 +108,6 @@ std::pair<uint64_t, float> Sampler::sample(std::span<const float> logits) {
     return std::pair<uint64_t, float>{0, 0.0f};
   }
 
-  // temperature == 0 is deterministic greedy decoding.
   if (temp_ <= 0.0f) {
     return greedy_(logits);
   }
@@ -121,13 +122,10 @@ std::pair<uint64_t, float> Sampler::sample(std::span<const float> logits) {
     in = scaled;
   }
 
-  // top_k, when supplied, takes precedence over top_p (llama.cpp convention).
   if (top_k_ > 0 && top_k_ < in.size()) {
     return top_k_sample_(in);
   }
 
-  // top_p == 1.0 (the default) samples the full temperature-scaled
-  // distribution; anything lower truncates the nucleus first.
   return top_p_sample_(in);
 }
 

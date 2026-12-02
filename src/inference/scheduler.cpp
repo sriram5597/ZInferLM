@@ -461,7 +461,14 @@ void InferenceScheduler::step_() {
     Sampler sampler(sample_config, &seq_list_[slot_id]->rng);
     std::span<const float> logits(res.first.data() + i * res.second,
                                   res.second);
-    auto sample = sampler.sample(logits);
+    double sampling_duration;
+    std::pair<uint64_t, float> sample;
+    {
+      ScopedObserver observer(&sampling_duration);
+      sample = sampler.sample(logits);
+    }
+    LOG_DBG("Sampling completed: seq_id=%s, duration(ms)=%f\n",
+            current_seq->seq_id.c_str(), sampling_duration * 1000.0);
     bool is_completed = update_seq_(slot_id, sample, now);
     if (is_completed) {
       finished_slots.push_back(slot_id);

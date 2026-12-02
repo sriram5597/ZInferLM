@@ -21,16 +21,16 @@ public:
 
 class ScopedObserver {
 private:
-  prometheus::Histogram &hist_;
+  double* measured_time_;
   Clock::time_point start_;
 
 public:
-  ScopedObserver(prometheus::Histogram &h) : hist_(h), start_(Clock::now()) {}
+  ScopedObserver(double *m) : measured_time_(m), start_(Clock::now()) {}
   ScopedObserver(const ScopedObserver &obs) = delete;
   ScopedObserver operator=(const ScopedObserver &) = delete;
 
   ~ScopedObserver() {
-    hist_.Observe(std::chrono::duration<double>(Clock::now() - start_).count());
+    *measured_time_ = std::chrono::duration<double>(Clock::now() - start_).count();
   }
 };
 } // namespace internal

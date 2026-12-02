@@ -22,11 +22,21 @@ std::future<std::string> Chat::invoke(std::vector<ChatMessage> &messages,
           params.chat_id.c_str(), messages.size(), params.max_tokens,
           params.temperature, params.top_p);
   zinferlm::Tokenizer tokenizer = zinferlm::Tokenizer::for_model(model_);
-  zinferlm::tokenizer_info_t tok_info = model_.tokenizer_info();
-  internal::ChatTemplate chat_template = internal::ChatTemplate::from_str(
-      tok_info.template_str, tokenizer.get_bos(), tokenizer.get_eos());
-
-  std::string chat_message = chat_template.render(messages, true);
+  std::string chat_message;
+  if (params.use_template) {
+    zinferlm::tokenizer_info_t tok_info = model_.tokenizer_info();
+    internal::ChatTemplate chat_template = internal::ChatTemplate::from_str(
+        tok_info.template_str, tokenizer.get_bos(), tokenizer.get_eos());
+    chat_message = chat_template.render(messages, true);
+  } else {
+    // Raw completion: use the caller's prompt verbatim, only ensuring the BOS
+    // token is present for models that expect it.
+    chat_message = messages.empty() ? std::string{} : messages.front().message;
+    const std::string bos = tokenizer.get_bos();
+    if (!bos.empty() && chat_message.rfind(bos, 0) != 0) {
+      chat_message = bos + chat_message;
+    }
+  }
   LOG_DBG("rendered prompt: chat_id=%s chars=%zu\n", params.chat_id.c_str(),
           chat_message.size());
 

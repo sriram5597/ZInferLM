@@ -36,6 +36,7 @@
 #include <iostream>
 #include <memory>
 #include <sstream>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -209,6 +210,14 @@ void Session::handle_request_() {
         scrape_metrics(*this);
         return;
       }
+      if (target == "/v1/models") {
+        list_models(*this);
+        return;
+      }
+      if (target.rfind("/v1/models/", 0) == 0) {
+        retrieve_model(*this, std::string_view(target).substr(11));
+        return;
+      }
       if (target.rfind("/assets/", 0) == 0) {
         serve_web_asset_(target);
         return;
@@ -229,10 +238,13 @@ void Session::handle_request_() {
       return;
     }
 
-    if (req_.target() != "/v1/chat/completions") {
+    const std::string target(req_.target());
+    const bool is_chat_completion = target == "/v1/chat/completions";
+    const bool is_text_completion = target == "/v1/completions";
+    if (!is_chat_completion && !is_text_completion) {
       send_json_response(
           http::status::not_found,
-         zinferlm::serve::error_body("Unknown route: " + std::string(req_.target()),
+         zinferlm::serve::error_body("Unknown route: " + target,
                             "not_found_error"));
       return;
     }
@@ -263,7 +275,11 @@ void Session::handle_request_() {
       return;
     }
 
-    chat_completion(*this, body.as_object());
+    if (is_chat_completion) {
+      chat_completion(*this, body.as_object());
+    } else {
+      text_completion(*this, body.as_object());
+    }
   } catch (const std::exception &e) {
     // A handler must never let an exception escape into the io_context.
     LOG_ERR("Request handling failed: %s\n", e.what());

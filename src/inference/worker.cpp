@@ -51,10 +51,12 @@ std::vector<int32_t> InferenceWorker::tokenize(const std::string &task_id,
   LOG_INF("tokenizer started: task_id=%s input_chars=%zu\n", task_id.c_str(),
           input.size());
   std::vector<int32_t> tokens;
+  double tokenizer_duration;
   {
-    ScopedObserver observer(*metrics_.tokenizer_duration);
+    ScopedObserver observer(&tokenizer_duration);
     tokens = tokenizer.tokenize(input);
   }
+  metrics_.tokenizer_duration->Observe(tokenizer_duration);
   LOG_INF("tokenizer completed: task_id=%s tokens=%zu\n", task_id.c_str(),
           tokens.size());
   if (tokens.empty()) {

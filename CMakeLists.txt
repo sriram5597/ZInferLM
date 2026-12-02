@@ -20,11 +20,28 @@ option(BUILD_SERVER "Build ZinferLM Server" ${BUILD_ALL})
 option(BUILD_MEMPLAN "Build ZInferLM memory planner" ${BUILD_ALL})
 
 option(ENABLE_ASAN "Enable Address Sanitizer" OFF)
+option(ENABLE_TSAN "Enable Thread Sanitizer" OFF)
+option(ENABLE_MSAN "Enable Memory Sanitizer" OFF)
 
 if (ENABLE_ASAN)
   message(STATUS "AddressSanitizer is enabled")
-  add_compile_options(-fsanitize=address -fno-omit-frame-pointer -g)
-  add_link_options(-fsanitize=address)
+  set(SAN_FLAGS -fsanitize=address,leak,undefined -fno-omit-frame-pointer -fno-optimize-sibling-calls -g)
+  add_compile_options(${SAN_FLAGS})
+  add_link_options(-fsanitize=address,undefined,leak)
+endif()
+
+if (ENABLE_ASAN)
+  message(STATUS "AddressSanitizer is enabled")
+  set(SAN_FLAGS -fsanitize=address,leak,undefined -fno-omit-frame-pointer -fno-optimize-sibling-calls -g)
+  add_compile_options(${SAN_FLAGS})
+  add_link_options(-fsanitize=address,undefined,leak)
+endif()
+
+if (ENABLE_ASAN)
+  message(STATUS "AddressSanitizer is enabled")
+  set(SAN_FLAGS -fsanitize=address,leak,undefined -fno-omit-frame-pointer -fno-optimize-sibling-calls -g)
+  add_compile_options(${SAN_FLAGS})
+  add_link_options(-fsanitize=address,undefined,leak)
 endif()
 
 set(GGML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -51,10 +68,6 @@ endif()
 
 if(BUILD_TOKENIZE)
   add_subdirectory(tools/tokenize)
-endif()
-
-if (BUILD_CLI)
-  add_subdirectory(tools/cli)
 endif()
 
 if (BUILD_SERVER)

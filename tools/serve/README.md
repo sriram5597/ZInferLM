@@ -1,7 +1,7 @@
 # zinferlm-serve
 
-HTTP server exposing an OpenAI-compatible `POST /v1/chat/completions`
-endpoint on top of the ZInferLM engine.
+HTTP server exposing OpenAI-compatible `POST /v1/chat/completions` and
+`POST /v1/completions` endpoints on top of the ZInferLM engine.
 
 ```
 cmake --build build --target zinferlm-serve -j4
@@ -47,15 +47,50 @@ instead of the app.
 | `GET` | `/` | Bundled chat UI |
 | `GET` | `/health` | `{"status":"healthy"}` |
 | `GET` | `/metrics` | Prometheus text exposition |
+| `GET` | `/v1/models` | OpenAI/vLLM-compatible model list |
+| `GET` | `/v1/models/{model}` | Single model object, or `404` |
 | `POST` | `/v1/chat/completions` | Chat completion (streaming or not) |
+| `POST` | `/v1/completions` | Legacy text completion (streaming or not) |
 
 Everything else returns a `404` with an OpenAI-shaped error body.
+
+The bundled UI has two tabs: **Chat** drives `/v1/chat/completions`, and
+**Completions** is a raw-prompt playground for `/v1/completions` with controls
+for `max_tokens`, `temperature`, `top_p`, `top_k`, `stop`, `seed`, `echo` and
+streaming.
+
+## Models
+
+The server advertises a single fixed model id, `qwen2.5-3b`, in the
+OpenAI/vLLM-compatible shape. `GET /v1/models` returns:
+
+```json
+{
+  "object": "list",
+  "data": [{
+    "id": "qwen2.5-3b",
+    "object": "model",
+    "created": 1733000000,
+    "owned_by": "vllm",
+    "root": "qwen2.5-3b",
+    "parent": null,
+    "max_model_len": 1024
+  }]
+}
+```
+
+`GET /v1/models/qwen2.5-3b` returns that same object directly. Any other id
+returns `404` with `"type":"NotFoundError"`.
+
+The request `model` field on the completion endpoints is accepted (and must be
+a string when present) but is not echoed: every completion response and SSE
+chunk carries `"model":"qwen2.5-3b"`.
 
 ## Request
 
 ```json
 {
-  "model": "any-string",
+  "model": "qwen2.5-3b",
   "messages": [{"role": "user", "content": "hello"}],
   "stream": false
 }
@@ -69,7 +104,7 @@ Everything else returns a `404` with an OpenAI-shaped error body.
 | Field | Notes |
 |---|---|
 | `messages` | required, non-empty |
-| `model` | optional; echoed back, any value accepted |
+| `model` | optional; accepted but not echoed — responses always use `qwen2.5-3b` |
 | `stream` | default `false` |
 | `stream_options.include_usage` | adds a final usage frame when streaming |
 | `max_tokens` / `max_completion_tokens` | clamped to `config.max_tokens` |
@@ -99,7 +134,7 @@ Non-streaming:
   "id": "chatcmpl-...",
   "object": "chat.completion",
   "created": 1733000000,
-  "model": "any-string",
+  "model": "qwen2.5-3b",
   "system_fingerprint": "fp_zinferlm",
   "choices": [{
     "index": 0,
@@ -134,6 +169,55 @@ With `stream_options.include_usage` an extra frame with `"choices":[]` and a
 
 `finish_reason` is `stop` (EOS, stop sequence, or cancellation) or `length`
 (`max_tokens` or context limit).
+
+## Text completions
+
+`POST /v1/completions` takes a raw `prompt` and returns `choices[].text`. The
+prompt is fed to the model verbatim (no chat template), with the tokenizer's
+BOS token prepended when it is not already present.
+
+```json
+{
+  "model": "qwen2.5-3b",
+  "prompt": "The capital of France is",
+  "max_tokens": 16,
+  "temperature": 1.0,
+  "echo": false,
+  "stream": false
+}
+```
+
+`prompt` is currently a single non-empty string. Token-id arrays and arrays of
+prompts are rejected with `400 unsupported_parameter`. `echo: true` includes
+the prompt in `choices[].text`. `max_tokens` defaults to OpenAI's legacy value
+of `16`, and is clamped to `config.max_tokens`.
+
+Non-streaming response:
+
+```json
+{
+  "id": "cmpl-...",
+  "object": "text_completion",
+  "created": 1733000000,
+  "model": "qwen2.5-3b",
+  "system_fingerprint": "fp_zinferlm",
+  "choices": [{
+    "text": " Paris",
+    "index": 0,
+    "logprobs": null,
+    "finish_reason": "length"
+  }],
+  "usage": {"prompt_tokens": 5, "completion_tokens": 16, "total_tokens": 21}
+}
+```
+
+Streaming uses `text/event-stream` frames with the same `text_completion`
+object and a `choices[].text` delta, followed by `data: [DONE]`. With
+`stream_options.include_usage`, a final frame with `"choices":[]` and `usage`
+is emitted before `[DONE]`.
+
+`n`, `best_of`, `suffix`, `logprobs > 0`, `logit_bias`, and non-zero
+`frequency_penalty` / `presence_penalty` are rejected as unsupported.
 
 ## Errors
 
