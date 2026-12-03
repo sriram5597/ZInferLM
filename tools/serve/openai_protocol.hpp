@@ -14,7 +14,7 @@ namespace json = boost::json;
 
 // The single model this server advertises. Clients may send any "model" value,
 // but every response (model listing and completions) reports this id.
-inline constexpr std::string_view kServedModelId = "qwen2.5-3b";
+inline constexpr std::string_view kServedModelId = "Qwen/Qwen2.5-3B-Instruct";
 
 // Identifier in the "<prefix>..." form expected by OpenAI clients.
 // Chat uses "chatcmpl-", legacy text completions use "cmpl-".

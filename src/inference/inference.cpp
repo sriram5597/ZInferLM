@@ -1,5 +1,6 @@
 #include <cassert>
 #include <cstdint>
+#include <cub/detail/nvtx.cuh>
 #include <prometheus/gauge.h>
 #include <prometheus/histogram.h>
 #include <prometheus/info.h>
@@ -179,12 +180,21 @@ bool Inference::prepare(ggml_tensor *additional_input) {
 }
 
 void Inference::compute(const model_input_t &input) {
+  auto nvtx_cb = [](ggml_tensor *t, bool ask, void *user_data) -> bool {
+    if (ask) {
+      const char *label = (t->name[0] != '\0') ? t->name : ggml_op_name(t->op);
+      nvtxRangePushA(label);
+    } else {
+      nvtxRangePop();
+    }
+    return true;
+  };
   if (debug_) {
     debug_cb_data_ = {debug_, {}};
     ggml_backend_sched_set_eval_callback(sched_.get(), debug_eval_callback,
                                          &debug_cb_data_);
   } else {
-    ggml_backend_sched_set_eval_callback(sched_.get(), nullptr, nullptr);
+    ggml_backend_sched_set_eval_callback(sched_.get(), nvtx_cb, nullptr);
   }
 
   if (debug_) {
@@ -195,7 +205,9 @@ void Inference::compute(const model_input_t &input) {
     LOG_DBG("Input Tokens: [ %s]\n", tokens_str.c_str());
   }
 
+  nvtxRangePushA("graph_compute");
   auto status = ggml_backend_sched_graph_compute(sched_.get(), gf_);
+  nvtxRangePop();
   if (status != GGML_STATUS_SUCCESS) {
     LOG_ERR("Graph compute failed with status: %d\n", (int)status);
   }
@@ -207,23 +219,33 @@ Inference::predict(const model_input_t &input, size_t n_tokens,
   GGML_ASSERT(!dry_run_ && "predict() on a measure-only Inference");
   auto &model_impl = zinferlm::Model::instance().impl();
   zinferlm::model_config_t cfg = model_impl.config();
-
-  init_context(cfg.n_blocks * 64 + 256);
-  new_graph(n_tokens, total_filled);
-  ggml_tensor *output = model_impl.build_graph(ctx_, gf_, cache_);
-  ggml_tensor *out_rows =
-      ggml_new_tensor_1d(ctx_, GGML_TYPE_I32, input.offsets.size());
-  ggml_set_input(out_rows);
-  ggml_tensor *aggregated_out = ggml_get_rows(ctx_, output, out_rows);
-  set_output(aggregated_out);
-  if (!prepare(out_rows)) {
-    return {};
+  double init_duration;
+  ggml_tensor *aggregated_out;
+  {
+    ScopedObserver _(&init_duration);
+    init_context(cfg.n_blocks * 64 + 256);
+    new_graph(n_tokens, total_filled);
+    ggml_tensor *output = model_impl.build_graph(ctx_, gf_, cache_);
+    ggml_tensor *out_rows =
+        ggml_new_tensor_1d(ctx_, GGML_TYPE_I32, input.offsets.size());
+    ggml_set_input(out_rows);
+    aggregated_out = ggml_get_rows(ctx_, output, out_rows);
+    set_output(aggregated_out);
+    if (!prepare(out_rows)) {
+      return {};
+    }
+    model_impl.set_inputs(input);
+    ggml_backend_tensor_set(out_rows, input.offsets.data(), 0,
+                            out_rows->ne[0] * ggml_type_size(GGML_TYPE_I32));
   }
-  model_impl.set_inputs(input);
-  ggml_backend_tensor_set(out_rows, input.offsets.data(), 0,
-                          out_rows->ne[0] * ggml_type_size(GGML_TYPE_I32));
+  LOG_DBG("Inputs initialized duration(ms)=%f\n", init_duration);
 
-  compute(input);
+  double compute_duration;
+  {
+    ScopedObserver _(&compute_duration);
+    compute(input);
+  }
+  LOG_DBG("compute completed duration(ms)=%f\n", compute_duration);
   std::vector<float> logits(input.offsets.size() * aggregated_out->ne[0]);
   ggml_backend_tensor_get(aggregated_out, logits.data(), 0,
                           aggregated_out->ne[0] * aggregated_out->ne[1] *

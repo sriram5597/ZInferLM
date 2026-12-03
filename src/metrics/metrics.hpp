@@ -30,7 +30,7 @@ public:
   ScopedObserver operator=(const ScopedObserver &) = delete;
 
   ~ScopedObserver() {
-    *measured_time_ = std::chrono::duration<double>(Clock::now() - start_).count();
+    *measured_time_ = std::chrono::duration<double, std::milli>(Clock::now() - start_).count();
   }
 };
 } // namespace internal

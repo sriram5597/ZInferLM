@@ -468,7 +468,7 @@ void InferenceScheduler::step_() {
       sample = sampler.sample(logits);
     }
     LOG_DBG("Sampling completed: seq_id=%s, duration(ms)=%f\n",
-            current_seq->seq_id.c_str(), sampling_duration * 1000.0);
+            current_seq->seq_id.c_str(), sampling_duration);
     bool is_completed = update_seq_(slot_id, sample, now);
     if (is_completed) {
       finished_slots.push_back(slot_id);

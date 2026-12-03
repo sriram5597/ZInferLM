@@ -15,12 +15,8 @@ ggml_tensor *SwigLU::forward(ggml_tensor *x) const {
   ggml_set_name(gate, "gate");
   ggml_tensor *up = ggml_mul_mat(ctx_, w_up_, x);
   ggml_set_name(up, "up");
-
-  gate = ggml_silu(ctx_, gate);
-  ggml_set_name(gate, "silu");
-  ggml_tensor *swiglu = ggml_mul(ctx_, gate, up);
-  ggml_set_name(swiglu, "swiglu");
-  return ggml_mul_mat(ctx_, w_down_, swiglu);
+  ggml_tensor *cur = ggml_swiglu_split(ctx_, gate, up);
+  return ggml_mul_mat(ctx_, w_down_, cur);
 }
 
 } // namespace internal

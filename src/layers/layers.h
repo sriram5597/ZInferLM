@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cub/detail/nvtx.cuh>
 #include <ostream>
 #include <vector>
 
@@ -37,6 +38,7 @@ public:
   virtual ~Layer() = default;
   std::string name;
   ggml_tensor *operator()(ggml_tensor *x) const {
+    nvtxRangePushA(name.c_str());
     ggml_tensor *in = x;
     if (pre_norm_gamma_ != nullptr) {
       ggml_tensor *rms = ggml_rms_norm(ctx_, x, pre_norm_eps_);
@@ -50,6 +52,7 @@ public:
       out = ggml_add(ctx_, out, x);
       ggml_set_name(out, (name + "-residual").c_str());
     }
+    nvtxRangePop();
     return out;
   }
   void set_residual(bool v) { residual_ = v; }
@@ -102,8 +105,8 @@ struct grouped_attn_head_params {
   ggml_cgraph *gf = nullptr;
   ggml_tensor *positions = nullptr;
   ggml_tensor *mask = nullptr;
-  ggml_tensor* lookup_rows = nullptr;
-  ggml_tensor* write_rows = nullptr;
+  ggml_tensor *lookup_rows = nullptr;
+  ggml_tensor *write_rows = nullptr;
 };
 
 class GroupedAttentionHead : public Layer {
@@ -118,8 +121,8 @@ private:
   ggml_cgraph *gf_;
   ggml_tensor *positions_;
   ggml_tensor *mask_;
-  ggml_tensor* lookup_rows_;
-  ggml_tensor* write_rows_;
+  ggml_tensor *lookup_rows_;
+  ggml_tensor *write_rows_;
 
 public:
   GroupedAttentionHead(grouped_attn_head_params);
