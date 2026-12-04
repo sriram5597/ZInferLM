@@ -77,7 +77,7 @@ private:
 public:
   KVCache(ggml_backend *backend, int layers, int n_kv, int d_head,
           ggml_type type = GGML_TYPE_F16);
-  size_t reserve_memory(size_t available_memory, bool dry_run = false);
+  size_t reserve_memory(size_t available_memory, size_t max_ctx, bool dry_run = false);
 
   KVCache(const KVCache &c) = delete;
   KVCache &operator=(const KVCache &) = delete;

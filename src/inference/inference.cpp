@@ -43,6 +43,7 @@ bool Inference::reserve_memory() {
     return true;
   }
   auto app_cfg = zinferlm::ConfigManager::get_config();
+  max_batched_tokens_per_step_ = app_cfg.max_batched_tokens_per_step;
   auto &model_impl = zinferlm::Model::instance().impl();
   zinferlm::model_config_t cfg = model_impl.config();
   const uint64_t max_tokens = max_batched_tokens_per_step_ * app_cfg.max_tokens;

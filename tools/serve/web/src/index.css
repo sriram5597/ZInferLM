@@ -1,16 +1,16 @@
 @import "tailwindcss";
 
 @theme {
-  --color-ink: #0f1115;
-  --color-panel: #171a21;
-  --color-panel-2: #1e222b;
-  --color-line: #2a2f3a;
-  --color-foreground: #e6e8ee;
+  --color-ink: #0b0d11;
+  --color-surface: #11141a;
+  --color-surface-2: #1a1e27;
+  --color-surface-3: #242a36;
+  --color-line: #262c38;
+  --color-foreground: #e7e9ef;
   --color-muted: #8b93a3;
   --color-accent: #4f8cff;
-  --color-accent-2: #6ea8ff;
-  --color-user: #1f4d8f;
-  --color-assistant: #232834;
+  --color-accent-2: #6ba1ff;
+  --color-user: #24385e;
   --color-danger: #ff6b6b;
 }
 
@@ -20,12 +20,44 @@ body,
   height: 100%;
 }
 
+html {
+  color-scheme: dark;
+}
+
 body {
   margin: 0;
   background: var(--color-ink);
   color: var(--color-foreground);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
     Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-accent) 35%, transparent);
+}
+
+/* Visible keyboard focus for any interactive element carrying .focus-ring. */
+.focus-ring:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 65%, transparent);
+  outline-offset: 2px;
+}
+
+/* Thin, unobtrusive scrollbars for the scrollable panels. */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line) transparent;
+}
+.scroll-thin::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: var(--color-line);
+  border-radius: 8px;
+}
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 @keyframes caret-blink {
@@ -47,4 +79,10 @@ body {
   vertical-align: text-bottom;
   background: currentColor;
   animation: caret-blink 1s step-end infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .streaming-caret {
+    animation: none;
+  }
 }

@@ -1,57 +1,25 @@
-import {
-  forwardRef,
-  useCallback,
-  useImperativeHandle,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useImperativeHandle, useState } from "react";
 
 import { completeText, streamCompletion } from "../lib/completions";
+import {
+  buildCompletionRequest,
+  DEFAULT_PARAMS,
+} from "../lib/completionParams";
+import { useStreamController } from "../lib/useStreamController";
+import AdvancedOptions from "./completion/AdvancedOptions";
+import OutputPanel from "./completion/OutputPanel";
+import Button from "./ui/Button";
+import { NumberField, TEXTAREA } from "./ui/fields";
 
-const BUTTON =
-  "h-11 shrink-0 rounded-xl border px-4 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50";
-
-const INPUT =
-  "rounded-lg border border-line bg-panel px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted focus:border-accent";
-
-const DEFAULT_PARAMS = {
-  maxTokens: "16",
-  temperature: "1",
-  topP: "1",
-  topK: "0",
-  stop: "",
-  seed: "",
-  echo: false,
-  stream: true,
-};
-
-function NumberField({ label, value, onChange, min, max, step, placeholder }) {
-  return (
-    <label className="flex flex-col gap-1 text-xs text-muted">
-      {label}
-      <input
-        type="number"
-        value={value}
-        min={min}
-        max={max}
-        step={step}
-        placeholder={placeholder}
-        onChange={(event) => onChange(event.target.value)}
-        className={INPUT}
-      />
-    </label>
-  );
-}
-
-const CompletionPanel = forwardRef(function CompletionPanel({ model }, ref) {
+// React 19: `ref` is a plain prop, no forwardRef wrapper needed.
+export default function CompletionPanel({ model, ref }) {
   const [prompt, setPrompt] = useState("");
   const [params, setParams] = useState(DEFAULT_PARAMS);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [output, setOutput] = useState("");
   const [meta, setMeta] = useState(null);
   const [error, setError] = useState(null);
-  const [isStreaming, setIsStreaming] = useState(false);
-  const abortRef = useRef(null);
+  const { isStreaming, run, stop, reset: abortStream } = useStreamController();
 
   const update = useCallback((key, value) => {
     setParams((previous) => ({ ...previous, [key]: value }));
@@ -65,66 +33,25 @@ const CompletionPanel = forwardRef(function CompletionPanel({ model }, ref) {
       return;
     }
 
-    const maxTokens = Number(params.maxTokens);
-    const temperature = Number(params.temperature);
-    const topP = Number(params.topP);
-    const topK = Number(params.topK);
-    const seed =
-      params.seed.trim() === "" ? undefined : Number(params.seed);
-
-    if (!Number.isInteger(maxTokens) || maxTokens <= 0) {
-      setError("max_tokens must be a positive integer.");
+    const built = buildCompletionRequest(params);
+    if (!built.ok) {
+      setError(built.error);
       return;
     }
-    if (!Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
-      setError("temperature must be between 0 and 2.");
-      return;
-    }
-    if (!Number.isFinite(topP) || topP < 0 || topP > 1) {
-      setError("top_p must be between 0 and 1.");
-      return;
-    }
-    if (!Number.isInteger(topK) || topK < 0) {
-      setError("top_k must be a non-negative integer.");
-      return;
-    }
-    if (seed !== undefined && (!Number.isInteger(seed) || seed < 0)) {
-      setError("seed must be a non-negative integer.");
-      return;
-    }
-
-    const stop = params.stop
-      .split(/[\n,]/)
-      .map((sequence) => sequence.trim())
-      .filter(Boolean);
-
-    const request = {
-      max_tokens: maxTokens,
-      temperature,
-      top_p: topP,
-      top_k: topK,
-      stop,
-      seed,
-      echo: params.echo,
-    };
 
     setOutput("");
     setMeta(null);
     setError(null);
-    setIsStreaming(true);
 
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    try {
-      if (params.stream) {
+    const failure = await run(async (signal) => {
+      if (built.stream) {
         let finishReason = null;
         let usage = null;
         await streamCompletion({
           model,
           prompt,
-          params: request,
-          signal: controller.signal,
+          params: built.request,
+          signal,
           onDelta: (delta) => setOutput((previous) => previous + delta),
           onFinish: (reason) => {
             finishReason = reason;
@@ -138,62 +65,51 @@ const CompletionPanel = forwardRef(function CompletionPanel({ model }, ref) {
         const result = await completeText({
           model,
           prompt,
-          params: request,
-          signal: controller.signal,
+          params: built.request,
+          signal,
         });
         setOutput(result.text);
         setMeta({ finishReason: result.finishReason, usage: result.usage });
       }
-    } catch (err) {
-      if (err.name !== "AbortError") {
-        setError(err.message || String(err));
-      }
-    } finally {
-      abortRef.current = null;
-      setIsStreaming(false);
-    }
-  }, [isStreaming, model, params, prompt]);
+    });
 
-  const stop = useCallback(() => {
-    abortRef.current?.abort();
-  }, []);
+    if (failure) {
+      setError(failure.message || String(failure));
+    }
+  }, [isStreaming, model, params, prompt, run]);
 
   const clearOutput = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
+    abortStream();
     setOutput("");
     setMeta(null);
     setError(null);
-    setIsStreaming(false);
-  }, []);
+  }, [abortStream]);
 
   const reset = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
+    abortStream();
     setPrompt("");
     setOutput("");
     setMeta(null);
     setError(null);
-    setIsStreaming(false);
-  }, []);
+  }, [abortStream]);
 
   useImperativeHandle(ref, () => ({ reset }), [reset]);
 
-  const metaBits = [];
-  if (meta?.finishReason) {
-    metaBits.push(`finish: ${meta.finishReason}`);
-  }
-  if (meta?.usage) {
-    metaBits.push(
-      `tokens ${meta.usage.prompt_tokens} + ${meta.usage.completion_tokens} = ${meta.usage.total_tokens}`
-    );
-  }
-
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <label className="flex flex-col gap-1 text-xs text-muted">
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        generate();
+      }}
+      className="flex min-h-0 flex-1 flex-col gap-4"
+    >
+      <label
+        htmlFor="completion-prompt"
+        className="flex flex-col gap-1.5 text-xs font-medium text-muted"
+      >
         Prompt
         <textarea
+          id="completion-prompt"
           rows={3}
           value={prompt}
           placeholder="The capital of France is"
@@ -204,11 +120,11 @@ const CompletionPanel = forwardRef(function CompletionPanel({ model }, ref) {
               generate();
             }
           }}
-          className="max-h-48 min-h-20 resize-none rounded-xl border border-line bg-panel px-3.5 py-3 text-sm leading-5 text-foreground outline-none placeholder:text-muted focus:border-accent"
+          className={`${TEXTAREA} max-h-48 min-h-20`}
         />
       </label>
 
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         <NumberField
           label="max_tokens"
           value={params.maxTokens}
@@ -234,124 +150,43 @@ const CompletionPanel = forwardRef(function CompletionPanel({ model }, ref) {
         />
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <button
           type="button"
           onClick={() => setShowAdvanced((value) => !value)}
-          className="text-xs text-muted transition-colors hover:text-foreground"
+          aria-expanded={showAdvanced}
+          aria-controls="advanced-options"
+          className="focus-ring rounded-md text-xs font-medium text-muted transition-colors hover:text-foreground"
         >
+          <span aria-hidden="true">{showAdvanced ? "▾" : "▸"}</span>{" "}
           {showAdvanced ? "Hide advanced" : "Advanced options"}
         </button>
         <span className="text-[11px] text-muted">Ctrl/⌘+Enter to generate</span>
       </div>
 
-      {showAdvanced ? (
-        <div className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-panel-2/40 p-3">
-          <NumberField
-            label="top_k"
-            value={params.topK}
-            onChange={(value) => update("topK", value)}
-            min={0}
-            step={1}
-          />
-          <NumberField
-            label="seed"
-            value={params.seed}
-            onChange={(value) => update("seed", value)}
-            min={0}
-            step={1}
-            placeholder="random"
-          />
-          <label className="col-span-2 flex flex-col gap-1 text-xs text-muted">
-            stop
-            <textarea
-              rows={2}
-              value={params.stop}
-              placeholder="One sequence per line, or comma-separated"
-              onChange={(event) => update("stop", event.target.value)}
-              className="resize-none rounded-lg border border-line bg-panel px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted focus:border-accent"
-            />
-          </label>
-          <label className="flex items-center gap-2 text-sm text-foreground">
-            <input
-              type="checkbox"
-              checked={params.echo}
-              onChange={(event) => update("echo", event.target.checked)}
-              className="h-4 w-4 accent-[var(--color-accent)]"
-            />
-            Echo prompt
-          </label>
-          <label className="flex items-center gap-2 text-sm text-foreground">
-            <input
-              type="checkbox"
-              checked={params.stream}
-              onChange={(event) => update("stream", event.target.checked)}
-              className="h-4 w-4 accent-[var(--color-accent)]"
-            />
-            Stream
-          </label>
-        </div>
-      ) : null}
+      <div hidden={!showAdvanced}>
+        <AdvancedOptions params={params} update={update} />
+      </div>
 
       <div className="flex items-center gap-2.5">
         {isStreaming ? (
-          <button
-            type="button"
-            onClick={stop}
-            className={`${BUTTON} border-line bg-panel-2 text-foreground hover:bg-[#262c38]`}
-          >
-            Stop
-          </button>
+          <Button onClick={stop}>Stop</Button>
         ) : (
-          <button
-            type="button"
-            onClick={generate}
-            disabled={!prompt.trim()}
-            className={`${BUTTON} border-accent bg-accent text-white hover:bg-accent-2`}
-          >
+          <Button variant="primary" onClick={generate} disabled={!prompt.trim()}>
             Generate
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
-          onClick={clearOutput}
-          disabled={!output && !meta && !error}
-          className={`${BUTTON} border-line bg-panel-2 text-foreground hover:bg-[#262c38]`}
-        >
+        <Button onClick={clearOutput} disabled={!output && !meta && !error}>
           Clear output
-        </button>
+        </Button>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-line bg-panel">
-        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-2 text-[11px] uppercase tracking-wider text-muted">
-          <span>Completion</span>
-          {metaBits.length ? (
-            <span className="normal-case tracking-normal">
-              {metaBits.join(" · ")}
-            </span>
-          ) : null}
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-sm leading-6">
-          {error ? (
-            <span className="whitespace-pre-wrap break-words text-danger">
-              {error}
-            </span>
-          ) : output ? (
-            <span className="whitespace-pre-wrap break-words">
-              {output}
-              {isStreaming ? <span className="streaming-caret" /> : null}
-            </span>
-          ) : (
-            <span className="text-muted">
-              {isStreaming
-                ? "Waiting for tokens…"
-                : "Generated text will appear here."}
-            </span>
-          )}
-        </div>
-      </div>
-    </div>
+      <OutputPanel
+        output={output}
+        error={error}
+        meta={meta}
+        isStreaming={isStreaming}
+      />
+    </form>
   );
-});
-
-export default CompletionPanel;
+}
