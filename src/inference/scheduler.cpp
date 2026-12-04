@@ -69,6 +69,7 @@ InferenceScheduler::~InferenceScheduler() {
 void InferenceScheduler::reserve_memory() {
   float max_util = mem_util_;
   size_t free_mem, mem_total;
+  auto config = ConfigManager::get_config();
   auto backend = zinferlm::Model::instance().impl().get_backend();
   ggml_backend_dev_memory(ggml_backend_get_device(backend), &free_mem,
                           &mem_total);
@@ -78,9 +79,10 @@ void InferenceScheduler::reserve_memory() {
           free_mem, mem_total, max_util);
   size_t compute_mem = runtime_->compute_size();
   size_t cache_mem = std::floor(max_util * free_mem);
-  LOG_INF("Reserved memory for compute, compute_mem=%zu, remaining=%zu\n",
+  LOG_INF("Reserved memory for compute, compute_mem=%zu, cache_mem=%zu\n",
           compute_mem, cache_mem);
-  cache_->reserve_memory(cache_mem);
+  cache_->reserve_memory(cache_mem,
+                         config.max_ctx);
 }
 
 void InferenceScheduler::run(std::stop_token tok) {

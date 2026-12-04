@@ -98,7 +98,7 @@ memory_plan_t plan_memory(const char *model_path, const config_t &cfg,
   float util = 0.95;
   ggml_backend_dev_memory(ggml_backend_get_device(model.get_backend()), &free,
                           &avail_mem);
-  plan.kv_cache = cache.reserve_memory(std::floor(util * free));
+  plan.kv_cache = cache.reserve_memory(std::floor(util * free), cfg.max_ctx);
 
   plan.host_scratch = 2 * cfg.max_tokens * cfg.max_ctx + // causal mask (f16)
                       16 * cfg.max_tokens + // input, positions, write rows

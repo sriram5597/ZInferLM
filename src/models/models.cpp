@@ -9,6 +9,7 @@
 #include "engine/engine.h"
 #include "engine/lifecycle.h"
 #include "logging/log.h"
+#include "metrics/metrics.hpp"
 #include "model_impl.h"
 #include "model_loader/gguf/gguf.h"
 #include "qwen/model.h"
@@ -51,12 +52,17 @@ bool Model::load(const char *model_path) {
   }
   size_t file_size = model_stats.st_size;
   if (internal::is_gguf_file(&raw_fd)) {
-    internal::ModelLoader *f = internal::load_gguf_file(&raw_fd, file_size);
-    instance_ = std::make_unique<Model>();
-    instance_->impl_ = std::make_unique<internal::QwenModel>(f);
-    instance_->impl_->load_tensors();
-    instance_->size_ = instance_->impl_->size();
-
+    double load_time;
+    {
+      internal::ScopedObserver _(&load_time);
+      internal::ModelLoader *f = internal::load_gguf_file(&raw_fd, file_size);
+      instance_ = std::make_unique<Model>();
+      instance_->impl_ = std::make_unique<internal::QwenModel>(f);
+      instance_->impl_->load_tensors();
+      instance_->size_ = instance_->impl_->size();
+    }
+    LOG_INF("Loaded model name=%s, duration(ms)=%f\n",
+            instance_->info().name.c_str(), load_time);
     internal::Engine::instance().start();
     return true;
   }

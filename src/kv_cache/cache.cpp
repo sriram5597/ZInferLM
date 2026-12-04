@@ -52,17 +52,19 @@ void KVCache::create_pool_() {
   }
 }
 
-size_t KVCache::reserve_memory(size_t avail_mem, bool dry_run) {
+size_t KVCache::reserve_memory(size_t avail_mem, size_t max_ctx, bool dry_run) {
   size_per_block_ =
       2ull * layers_ * d_head_ * n_kv_ * block_size_ * ggml_type_size(dtype_);
   total_blocks_ = (avail_mem - avail_mem % size_per_block_) / size_per_block_;
   if (dry_run) {
     return total_blocks_ * size_per_block_;
   }
+  size_t min_req_mem = max_ctx * (size_per_block_ / block_size_);
+  GGML_ASSERT(avail_mem > min_req_mem && "Minimum memory requirement is not met");
   LOG_INF("Creating kv cache layers=%d, block_size=%d, total_blocks=%zu, "
-          "size_per_block=%zu, reserved_size=%zu\n",
+          "size_per_block=%zu, reserved_size=%zu, min_memory_required=%zu\n",
           layers_, block_size_, total_blocks_, size_per_block_,
-          size_per_block_ * total_blocks_);
+          size_per_block_ * total_blocks_, min_req_mem);
   create_pool_();
   free_.resize(total_blocks_, false);
   blocks_.resize(total_blocks_);

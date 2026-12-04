@@ -61,36 +61,36 @@ streaming.
 
 ## Models
 
-The server advertises a single fixed model id, `qwen2.5-3b`, in the
+The server advertises a single fixed model id, `Qwen/Qwen2.5-3B-Instruct`, in the
 OpenAI/vLLM-compatible shape. `GET /v1/models` returns:
 
 ```json
 {
   "object": "list",
   "data": [{
-    "id": "qwen2.5-3b",
+    "id": "Qwen/Qwen2.5-3B-Instruct",
     "object": "model",
     "created": 1733000000,
     "owned_by": "vllm",
-    "root": "qwen2.5-3b",
+    "root": "Qwen/Qwen2.5-3B-Instruct",
     "parent": null,
     "max_model_len": 1024
   }]
 }
 ```
 
-`GET /v1/models/qwen2.5-3b` returns that same object directly. Any other id
+`GET /v1/models/Qwen/Qwen2.5-3B-Instruct` returns that same object directly. Any other id
 returns `404` with `"type":"NotFoundError"`.
 
 The request `model` field on the completion endpoints is accepted (and must be
 a string when present) but is not echoed: every completion response and SSE
-chunk carries `"model":"qwen2.5-3b"`.
+chunk carries `"model":"Qwen/Qwen2.5-3B-Instruct"`.
 
 ## Request
 
 ```json
 {
-  "model": "qwen2.5-3b",
+  "model": "Qwen/Qwen2.5-3B-Instruct",
   "messages": [{"role": "user", "content": "hello"}],
   "stream": false
 }
@@ -104,7 +104,7 @@ chunk carries `"model":"qwen2.5-3b"`.
 | Field | Notes |
 |---|---|
 | `messages` | required, non-empty |
-| `model` | optional; accepted but not echoed — responses always use `qwen2.5-3b` |
+| `model` | optional; accepted but not echoed — responses always use `Qwen/Qwen2.5-3B-Instruct` |
 | `stream` | default `false` |
 | `stream_options.include_usage` | adds a final usage frame when streaming |
 | `max_tokens` / `max_completion_tokens` | clamped to `config.max_tokens` |
@@ -134,7 +134,7 @@ Non-streaming:
   "id": "chatcmpl-...",
   "object": "chat.completion",
   "created": 1733000000,
-  "model": "qwen2.5-3b",
+  "model": "Qwen/Qwen2.5-3B-Instruct",
   "system_fingerprint": "fp_zinferlm",
   "choices": [{
     "index": 0,
@@ -178,7 +178,7 @@ BOS token prepended when it is not already present.
 
 ```json
 {
-  "model": "qwen2.5-3b",
+  "model": "Qwen/Qwen2.5-3B-Instruct",
   "prompt": "The capital of France is",
   "max_tokens": 16,
   "temperature": 1.0,
@@ -199,7 +199,7 @@ Non-streaming response:
   "id": "cmpl-...",
   "object": "text_completion",
   "created": 1733000000,
-  "model": "qwen2.5-3b",
+  "model": "Qwen/Qwen2.5-3B-Instruct",
   "system_fingerprint": "fp_zinferlm",
   "choices": [{
     "text": " Paris",

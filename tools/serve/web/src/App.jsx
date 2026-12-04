@@ -1,9 +1,11 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import CompletionPanel from "./components/CompletionPanel";
 import Composer from "./components/Composer";
 import MessageList from "./components/MessageList";
+import Button from "./components/ui/Button";
 import { streamChat } from "./lib/streamChat";
+import { useStreamController } from "./lib/useStreamController";
 
 // The server echoes this value back; any non-empty string is accepted.
 const MODEL = "zinferlm";
@@ -19,9 +21,14 @@ const makeId = () => `m${++nextMessageId}`;
 export default function App() {
   const [mode, setMode] = useState("chat");
   const [messages, setMessages] = useState([]);
-  const [isStreaming, setIsStreaming] = useState(false);
-  const abortRef = useRef(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const { isStreaming, run, stop, reset: resetStream } = useStreamController();
+
   const completionRef = useRef(null);
+  const tabRefs = useRef({});
+  const clearButtonRef = useRef(null);
+  const confirmRef = useRef(null);
+  const cancelClearRef = useRef(null);
 
   const send = useCallback(
     async (text) => {
@@ -41,16 +48,12 @@ export default function App() {
         userMessage,
         { id: assistantId, role: "assistant", content: "", error: null },
       ]);
-      setIsStreaming(true);
 
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      try {
-        await streamChat({
+      const failure = await run((signal) =>
+        streamChat({
           model: MODEL,
           messages: history,
-          signal: controller.signal,
+          signal,
           onDelta: (delta) => {
             setMessages((previous) =>
               previous.map((message) =>
@@ -60,72 +63,194 @@ export default function App() {
               )
             );
           },
-        });
-      } catch (error) {
-        if (error.name !== "AbortError") {
-          setMessages((previous) =>
-            previous.map((message) =>
-              message.id === assistantId
-                ? { ...message, error: error.message || String(error) }
-                : message
-            )
-          );
-        }
-      } finally {
-        abortRef.current = null;
-        setIsStreaming(false);
+        })
+      );
+
+      if (failure) {
+        setMessages((previous) =>
+          previous.map((message) =>
+            message.id === assistantId
+              ? { ...message, error: failure.message || String(failure) }
+              : message
+          )
+        );
       }
     },
-    [isStreaming, messages]
+    [isStreaming, messages, run]
   );
 
-  const stop = useCallback(() => {
-    abortRef.current?.abort();
+  const closeConfirm = useCallback(() => {
+    setConfirmClear(false);
+    clearButtonRef.current?.focus();
   }, []);
 
-  const clear = useCallback(() => {
-    if (mode === "completion") {
+  const doClear = useCallback(() => {
+    if (mode === "chat") {
+      resetStream();
+      setMessages([]);
+    } else {
       completionRef.current?.reset();
-      return;
     }
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setMessages([]);
-    setIsStreaming(false);
-  }, [mode]);
+    setConfirmClear(false);
+    clearButtonRef.current?.focus();
+  }, [mode, resetStream]);
+
+  // Dismiss the confirm popover with Escape or a click anywhere outside;
+  // opening it moves focus to Cancel so the choice is reachable by keyboard.
+  useEffect(() => {
+    if (!confirmClear) return;
+    cancelClearRef.current?.focus();
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeConfirm();
+      }
+    };
+    const onMouseDown = (event) => {
+      if (
+        confirmRef.current?.contains(event.target) ||
+        clearButtonRef.current?.contains(event.target)
+      ) {
+        return;
+      }
+      closeConfirm();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onMouseDown);
+    };
+  }, [confirmClear, closeConfirm]);
+
+  const onTabKeyDown = (event) => {
+    const ids = TABS.map((tab) => tab.id);
+    const index = ids.indexOf(mode);
+    let next = -1;
+    switch (event.key) {
+      case "ArrowRight":
+        next = (index + 1) % ids.length;
+        break;
+      case "ArrowLeft":
+        next = (index - 1 + ids.length) % ids.length;
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = ids.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    setMode(ids[next]);
+    tabRefs.current[ids[next]]?.focus();
+  };
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-3 p-4">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <h1 className="text-lg font-semibold">ZInferLM</h1>
-          <div className="flex rounded-lg border border-line bg-panel-2 p-0.5 text-sm">
-            {TABS.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setMode(tab.id)}
-                className={`rounded-md px-3 py-1.5 transition-colors ${
-                  mode === tab.id
-                    ? "bg-accent text-white"
-                    : "text-muted hover:text-foreground"
-                }`}
+    <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 px-4 py-4 sm:py-5">
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-2.5">
+          <span
+            aria-hidden="true"
+            className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent/15 text-accent"
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z" />
+            </svg>
+          </span>
+          <h1 className="text-base font-semibold tracking-tight">ZInferLM</h1>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 sm:justify-end">
+          <div
+            role="tablist"
+            aria-label="Playground mode"
+            className="flex rounded-xl border border-line bg-surface p-1"
+          >
+            {TABS.map((tab) => {
+              const selected = mode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  id={`tab-${tab.id}`}
+                  ref={(element) => {
+                    tabRefs.current[tab.id] = element;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  aria-controls={`panel-${tab.id}`}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => setMode(tab.id)}
+                  onKeyDown={onTabKeyDown}
+                  className={`focus-ring rounded-lg px-3.5 py-1.5 text-sm font-medium transition-colors ${
+                    selected
+                      ? "bg-surface-3 text-foreground"
+                      : "text-muted hover:text-foreground"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="relative">
+            <Button
+              ref={clearButtonRef}
+              onClick={() => setConfirmClear(true)}
+              disabled={mode === "chat" && messages.length === 0}
+              aria-haspopup="dialog"
+              aria-expanded={confirmClear}
+            >
+              {mode === "chat" ? "Clear chat" : "Clear form"}
+            </Button>
+            {confirmClear ? (
+              <div
+                ref={confirmRef}
+                role="alertdialog"
+                aria-label={
+                  mode === "chat" ? "Clear conversation" : "Clear completion"
+                }
+                className="absolute right-0 top-full z-20 mt-2 w-64 rounded-xl border border-line bg-surface-2 p-3.5 shadow-xl shadow-black/40"
               >
-                {tab.label}
-              </button>
-            ))}
+                <p className="text-sm leading-5 text-foreground">
+                  {mode === "chat"
+                    ? "Clear the entire conversation?"
+                    : "Clear the prompt and output?"}
+                  <span className="mt-0.5 block text-xs text-muted">
+                    This cannot be undone.
+                  </span>
+                </p>
+                <div className="mt-3 flex justify-end gap-2">
+                  <Button ref={cancelClearRef} size="sm" onClick={closeConfirm}>
+                    Cancel
+                  </Button>
+                  <Button size="sm" variant="danger" onClick={doClear}>
+                    Clear
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={clear}
-          className="rounded-lg border border-line bg-panel-2 px-3.5 py-2 text-sm text-foreground transition-colors hover:bg-[#262c38]"
-        >
-          {mode === "chat" ? "Clear conversation" : "Clear completion"}
-        </button>
       </header>
 
       <div
+        role="tabpanel"
+        id="panel-chat"
+        aria-labelledby="tab-chat"
         className={
           mode === "chat" ? "flex min-h-0 flex-1 flex-col gap-3" : "hidden"
         }
@@ -135,6 +260,9 @@ export default function App() {
       </div>
 
       <div
+        role="tabpanel"
+        id="panel-completion"
+        aria-labelledby="tab-completion"
         className={
           mode === "completion" ? "flex min-h-0 flex-1 flex-col" : "hidden"
         }
