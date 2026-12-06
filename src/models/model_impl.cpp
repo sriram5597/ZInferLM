@@ -1,8 +1,14 @@
+#include "ggml-alloc.h"
+#include "ggml-cpp.h"
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <prometheus/gauge.h>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -105,25 +111,123 @@ void ModelImpl::mark_tensors_external() {
   }
 }
 
+size_t ModelImpl::align_bytes(ggml_backend_buffer_type_t buf_type,
+                              size_t b) const {
+  size_t alignment = ggml_backend_buft_get_alignment(buf_type);
+  return (b + alignment - 1) & ~(alignment - 1);
+}
+
+size_t ModelImpl::get_total_vram_bytes_() {
+  ggml_backend_buffer_type_t cuda_buft =
+      ggml_backend_get_default_buffer_type(get_backend());
+  size_t total_bytes = 0;
+  for (ggml_tensor *t = ggml_get_first_tensor(tensor_ctx_.get()); t != nullptr;
+       t = ggml_get_next_tensor(tensor_ctx_.get(), t)) {
+    total_bytes +=
+        align_bytes(cuda_buft, ggml_backend_buft_get_alloc_size(cuda_buft, t));
+  }
+  return total_bytes;
+}
+
+void ModelImpl::allocate_gpu_buffer() {
+  size_t total_vram_bytes = get_total_vram_bytes_();
+  ggml_backend_buffer_type_t cuda_buf_t =
+      ggml_backend_get_default_buffer_type(get_backend());
+  tensor_buffer_ = ggml_backend_buffer_ptr{ggml_backend_buft_alloc_buffer(
+      ggml_backend_get_default_buffer_type(get_backend()), total_vram_bytes)};
+  LOG_DBG("Created buffer for loading tensors allocated_size=%zu\n",
+          total_vram_bytes);
+  uint8_t *buf_ptr = static_cast<uint8_t *>(
+      ggml_backend_buffer_get_base(tensor_buffer_.get()));
+  size_t offset = 0;
+  for (auto t_info : loader_->tensor_info()) {
+    ggml_tensor *t = get_tensor_(t_info.name);
+    ggml_status status =
+        ggml_backend_tensor_alloc(tensor_buffer_.get(), t, buf_ptr + offset);
+    if (status != ggml_status::GGML_STATUS_SUCCESS) {
+      throw std::runtime_error("Failed to allocate tensor in buffer");
+    }
+    offset += align_bytes(cuda_buf_t,
+                          ggml_backend_buft_get_alloc_size(cuda_buf_t, t));
+  }
+}
+
+void ModelImpl::dma_copy_tensors_() {
+  const size_t STAGED_AREA = 4 * 1024 * 1024;
+  ggml_backend_buffer_type_t pinned_buf_t =
+      ggml_backend_cuda_host_buffer_type();
+  ggml_backend_buffer_ptr pinned_buf = ggml_backend_buffer_ptr{
+      ggml_backend_buft_alloc_buffer(pinned_buf_t, STAGED_AREA)};
+  uint8_t *pinned_ptr =
+      static_cast<uint8_t *>(ggml_backend_buffer_get_base(pinned_buf.get()));
+  size_t total_size = ggml_backend_buffer_get_size(tensor_buffer_.get());
+  size_t total_batches = total_size / STAGED_AREA + 16;
+
+  ggml_init_params stride_params = {
+      .mem_size = total_batches * ggml_tensor_overhead() + 1024,
+      .mem_buffer = nullptr,
+      .no_alloc = true};
+  ggml_context_ptr ctx = ggml_context_ptr{ggml_init(stride_params)};
+  uint8_t *batch_start = nullptr;
+  size_t batch_size = 0;
+
+  auto flush_stride = [&]() -> void {
+    if (batch_size == 0 || batch_start == nullptr) {
+      return;
+    }
+    ggml_tensor *tensor_stride =
+        ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I8, STAGED_AREA);
+
+    ggml_backend_tensor_alloc(tensor_buffer_.get(), tensor_stride, batch_start);
+    ggml_backend_tensor_set(tensor_stride, pinned_ptr, 0, batch_size);
+    batch_start = nullptr;
+    batch_size = 0;
+  };
+
+  for (auto &t_info : tensor_info()) {
+    ggml_tensor *t = get_tensor_(t_info.name);
+    const uint8_t *data_ptr =
+        static_cast<uint8_t *>(loader_->get_tensor_ptr(t_info.data_offset));
+    uint8_t *dev_ptr = static_cast<uint8_t *>(t->data);
+    size_t n_bytes = ggml_nbytes(t);
+
+    if (n_bytes >= STAGED_AREA) {
+      flush_stride();
+      for (size_t off = 0; off < n_bytes; off += STAGED_AREA) {
+        size_t chunk_size = std::min(STAGED_AREA, n_bytes - off);
+        std::memcpy(pinned_ptr, data_ptr + off, chunk_size);
+        ggml_backend_tensor_set(t, pinned_ptr, off, chunk_size);
+      }
+      continue;
+    }
+
+    if (batch_start == nullptr) {
+      batch_start = dev_ptr;
+    }
+
+    size_t offset = dev_ptr - batch_start;
+    size_t stride_size = offset + n_bytes;
+    if (stride_size >= STAGED_AREA) {
+      flush_stride();
+    }
+    std::memcpy(pinned_ptr + offset, data_ptr, n_bytes);
+    batch_size = stride_size;
+  }
+  if (batch_size > 0) {
+    flush_stride();
+  }
+}
+
 void ModelImpl::load_tensors() {
   if (tensor_map_.empty()) {
     create_tensor_structs();
   }
   if (use_gpu()) {
-    LOG_DBG("setting buffer...\n");
-    tensor_buffer_ =
-        ggml_backend_buffer_ptr{ggml_backend_alloc_ctx_tensors_from_buft(
-            tensor_ctx_.get(),
-            ggml_backend_get_default_buffer_type(get_backend()))};
-  }
-
-  for (auto &t_info : loader_->tensor_info()) {
-    ggml_tensor *t = get_tensor_(t_info.name);
-    if (use_gpu()) {
-      GGML_ASSERT(tensor_buffer_.get() != NULL && "tensor buffer not set");
-      ggml_backend_tensor_set(t, loader_->get_tensor_ptr(t_info.data_offset), 0,
-                              ggml_nbytes(t));
-    } else {
+    allocate_gpu_buffer();
+    dma_copy_tensors_();
+  } else {
+    for (auto &t_info : loader_->tensor_info()) {
+      ggml_tensor *t = get_tensor_(t_info.name);
       t->data = loader_->get_tensor_ptr(t_info.data_offset);
     }
   }

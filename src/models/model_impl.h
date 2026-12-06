@@ -14,6 +14,7 @@
 
 #include <zinferlm/models.h>
 
+#include "ggml-alloc.h"
 #include "model_loader/loader.h"
 
 namespace zinferlm {
@@ -90,6 +91,10 @@ protected:
   void build_mask(std::vector<ggml_fp16_t> &mask, const int filled,
                   const int size);
   void init_metrics();
+  void dma_copy_tensors_();
+  size_t get_total_vram_bytes_();
+  size_t align_bytes(ggml_backend_buffer_type_t buf_type, size_t b) const;
+  void allocate_gpu_buffer();
 
 private:
   ggml_backend_buffer_ptr tensor_buffer_;
