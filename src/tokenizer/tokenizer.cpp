@@ -16,13 +16,18 @@ Tokenizer::~Tokenizer() = default;
 Tokenizer::Tokenizer(Tokenizer &&) noexcept = default;
 Tokenizer &Tokenizer::operator=(Tokenizer &&) noexcept = default;
 
-Tokenizer Tokenizer::for_model(zinferlm::Model &model) {
-  Tokenizer t;
-  t.impl_ = internal::TokenizerImpl::for_model(model);
-  return t;
+void Tokenizer::init(zinferlm::Model &model) {
+  this->impl_ = internal::TokenizerImpl::for_model(model);
 }
 
-void Tokenizer::init() {}
+Tokenizer &Tokenizer::instance(zinferlm::Model &model) {
+  static Tokenizer instance;
+  if (!instance.is_initialized_) {
+    instance.init(model);
+  }
+  instance.is_initialized_ = true;
+  return instance;
+}
 
 std::vector<std::string> Tokenizer::pretokenize(std::string text) {
   return impl_->pretokenize(std::move(text));

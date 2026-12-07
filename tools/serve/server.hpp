@@ -47,6 +47,8 @@ private:
   void send_response_(std::shared_ptr<http::response<http::string_body>> res);
   void send_html_response_(http::status status, std::string body);
   void serve_web_asset_(const std::string &target);
+  void list_benchmark_files_();
+  void serve_benchmark_file_(const std::string &target);
   void flush_streaming_queue_();
 
 public:

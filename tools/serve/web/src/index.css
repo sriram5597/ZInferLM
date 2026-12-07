@@ -12,6 +12,14 @@
   --color-accent-2: #6ba1ff;
   --color-user: #24385e;
   --color-danger: #ff6b6b;
+  --color-success: #3ddc97;
+  --color-warning: #f5b759;
+
+  /* Benchmark chart palette. Kept as tokens so charts match the rest of the UI. */
+  --color-chart-ttft: #4f8cff;
+  --color-chart-throughput: #2dd4bf;
+  --color-chart-latency: #f5b759;
+  --color-chart-tpot: #a78bfa;
 }
 
 html,
@@ -41,6 +49,14 @@ body {
 .focus-ring:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--color-accent) 65%, transparent);
   outline-offset: 2px;
+}
+
+/* SVG chart markers are <g role="button">; draw a ring the browser and
+   assistive tooling can both see. */
+.chart-point:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 70%, transparent);
+  outline-offset: 3px;
+  border-radius: 9999px;
 }
 
 /* Thin, unobtrusive scrollbars for the scrollable panels. */

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import BenchmarksPanel from "./components/benchmarks/BenchmarksPanel";
 import CompletionPanel from "./components/CompletionPanel";
 import Composer from "./components/Composer";
 import MessageList from "./components/MessageList";
@@ -13,6 +14,7 @@ const MODEL = "zinferlm";
 const TABS = [
   { id: "chat", label: "Chat" },
   { id: "completion", label: "Completions" },
+  { id: "benchmarks", label: "Benchmarks" },
 ];
 
 let nextMessageId = 0;
@@ -29,6 +31,13 @@ export default function App() {
   const clearButtonRef = useRef(null);
   const confirmRef = useRef(null);
   const cancelClearRef = useRef(null);
+
+  const changeMode = useCallback((nextMode) => {
+    setMode(nextMode);
+    if (nextMode === "benchmarks") {
+      setConfirmClear(false);
+    }
+  }, []);
 
   const send = useCallback(
     async (text) => {
@@ -144,12 +153,16 @@ export default function App() {
         return;
     }
     event.preventDefault();
-    setMode(ids[next]);
+    changeMode(ids[next]);
     tabRefs.current[ids[next]]?.focus();
   };
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 px-4 py-4 sm:py-5">
+    <div
+      className={`mx-auto flex h-full w-full flex-col gap-4 px-4 py-4 sm:py-5 ${
+        mode === "benchmarks" ? "max-w-6xl" : "max-w-3xl"
+      }`}
+    >
       <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2.5">
           <span
@@ -192,7 +205,7 @@ export default function App() {
                   aria-selected={selected}
                   aria-controls={`panel-${tab.id}`}
                   tabIndex={selected ? 0 : -1}
-                  onClick={() => setMode(tab.id)}
+                  onClick={() => changeMode(tab.id)}
                   onKeyDown={onTabKeyDown}
                   className={`focus-ring rounded-lg px-3.5 py-1.5 text-sm font-medium transition-colors ${
                     selected
@@ -206,44 +219,50 @@ export default function App() {
             })}
           </div>
 
-          <div className="relative">
-            <Button
-              ref={clearButtonRef}
-              onClick={() => setConfirmClear(true)}
-              disabled={mode === "chat" && messages.length === 0}
-              aria-haspopup="dialog"
-              aria-expanded={confirmClear}
-            >
-              {mode === "chat" ? "Clear chat" : "Clear form"}
-            </Button>
-            {confirmClear ? (
-              <div
-                ref={confirmRef}
-                role="alertdialog"
-                aria-label={
-                  mode === "chat" ? "Clear conversation" : "Clear completion"
-                }
-                className="absolute right-0 top-full z-20 mt-2 w-64 rounded-xl border border-line bg-surface-2 p-3.5 shadow-xl shadow-black/40"
+          {mode !== "benchmarks" ? (
+            <div className="relative">
+              <Button
+                ref={clearButtonRef}
+                onClick={() => setConfirmClear(true)}
+                disabled={mode === "chat" && messages.length === 0}
+                aria-haspopup="dialog"
+                aria-expanded={confirmClear}
               >
-                <p className="text-sm leading-5 text-foreground">
-                  {mode === "chat"
-                    ? "Clear the entire conversation?"
-                    : "Clear the prompt and output?"}
-                  <span className="mt-0.5 block text-xs text-muted">
-                    This cannot be undone.
-                  </span>
-                </p>
-                <div className="mt-3 flex justify-end gap-2">
-                  <Button ref={cancelClearRef} size="sm" onClick={closeConfirm}>
-                    Cancel
-                  </Button>
-                  <Button size="sm" variant="danger" onClick={doClear}>
-                    Clear
-                  </Button>
+                {mode === "chat" ? "Clear chat" : "Clear form"}
+              </Button>
+              {confirmClear ? (
+                <div
+                  ref={confirmRef}
+                  role="alertdialog"
+                  aria-label={
+                    mode === "chat" ? "Clear conversation" : "Clear completion"
+                  }
+                  className="absolute right-0 top-full z-20 mt-2 w-64 rounded-xl border border-line bg-surface-2 p-3.5 shadow-xl shadow-black/40"
+                >
+                  <p className="text-sm leading-5 text-foreground">
+                    {mode === "chat"
+                      ? "Clear the entire conversation?"
+                      : "Clear the prompt and output?"}
+                    <span className="mt-0.5 block text-xs text-muted">
+                      This cannot be undone.
+                    </span>
+                  </p>
+                  <div className="mt-3 flex justify-end gap-2">
+                    <Button
+                      ref={cancelClearRef}
+                      size="sm"
+                      onClick={closeConfirm}
+                    >
+                      Cancel
+                    </Button>
+                    <Button size="sm" variant="danger" onClick={doClear}>
+                      Clear
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            ) : null}
-          </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </header>
 
@@ -268,6 +287,17 @@ export default function App() {
         }
       >
         <CompletionPanel ref={completionRef} model={MODEL} />
+      </div>
+
+      <div
+        role="tabpanel"
+        id="panel-benchmarks"
+        aria-labelledby="tab-benchmarks"
+        className={
+          mode === "benchmarks" ? "flex min-h-0 flex-1 flex-col" : "hidden"
+        }
+      >
+        <BenchmarksPanel />
       </div>
     </div>
   );

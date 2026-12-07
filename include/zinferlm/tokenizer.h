@@ -24,9 +24,9 @@ public:
   Tokenizer(Tokenizer &&) noexcept;
   Tokenizer &operator=(Tokenizer &&) noexcept;
 
-  static Tokenizer for_model(zinferlm::Model &model);
+  static Tokenizer& instance(zinferlm::Model& model);
 
-  void init();
+  void init(zinferlm::Model &model);
   std::vector<std::string> pretokenize(std::string text);
   std::vector<int32_t> tokenize(std::string text);
   std::string decode(uint32_t token_id) const;
@@ -36,6 +36,7 @@ public:
 
 private:
   std::unique_ptr<internal::TokenizerImpl> impl_;
+  bool is_initialized_ = false;
 };
 
 } // namespace zinferlm

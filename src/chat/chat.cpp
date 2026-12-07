@@ -21,7 +21,7 @@ std::future<std::string> Chat::invoke(std::vector<ChatMessage> &messages,
           "temperature=%.2f top_p=%.2f\n",
           params.chat_id.c_str(), messages.size(), params.max_tokens,
           params.temperature, params.top_p);
-  zinferlm::Tokenizer tokenizer = zinferlm::Tokenizer::for_model(model_);
+  zinferlm::Tokenizer &tokenizer = zinferlm::Tokenizer::instance(model_);
   std::string chat_message;
   if (params.use_template) {
     zinferlm::tokenizer_info_t tok_info = model_.tokenizer_info();

@@ -47,6 +47,8 @@ instead of the app.
 | `GET` | `/` | Bundled chat UI |
 | `GET` | `/health` | `{"status":"healthy"}` |
 | `GET` | `/metrics` | Prometheus text exposition |
+| `GET` | `/benchmarks/` | List `*.json` files in the repository's `benchmarks/` directory |
+| `GET` | `/benchmarks/{file}` | Raw guidellm JSON, read directly from `benchmarks/` |
 | `GET` | `/v1/models` | OpenAI/vLLM-compatible model list |
 | `GET` | `/v1/models/{model}` | Single model object, or `404` |
 | `POST` | `/v1/chat/completions` | Chat completion (streaming or not) |
@@ -54,10 +56,26 @@ instead of the app.
 
 Everything else returns a `404` with an OpenAI-shaped error body.
 
-The bundled UI has two tabs: **Chat** drives `/v1/chat/completions`, and
+The bundled UI has three tabs: **Chat** drives `/v1/chat/completions`,
 **Completions** is a raw-prompt playground for `/v1/completions` with controls
 for `max_tokens`, `temperature`, `top_p`, `top_k`, `stop`, `seed`, `echo` and
-streaming.
+streaming, and **Benchmarks** visualises the guidellm JSON outputs in
+`benchmarks/`.
+
+The Benchmarks tab reads the files from the repository's `benchmarks/`
+directory at request time. Nothing is copied into the UI bundle, so a new JSON
+output only needs a page refresh. Run the server from the repository root, as
+in the commands above. During `npm run dev` a Vite middleware serves the same
+directory, so the tab works without the C++ server running.
+
+### Benchmark data check
+
+Validate every JSON file with the same parser the UI uses:
+
+```
+cd tools/serve/web
+npm run benchmarks:check
+```
 
 ## Models
 

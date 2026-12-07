@@ -31,6 +31,7 @@
 #include <csignal>
 #include <cstddef>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <ios>
 #include <iostream>
@@ -54,6 +55,10 @@ namespace json = boost::json;
 
 // The React UI is built into tools/serve/web/dist by `npm run build`.
 static constexpr const char *kWebRoot = "tools/serve/web/dist";
+
+// Guidellm outputs live in the repository's benchmarks/ directory. The UI
+// reads them straight from disk; nothing is copied into the bundle.
+static constexpr const char *kBenchmarksRoot = "benchmarks";
 
 static std::string read_file(const std::string &path) {
   std::ifstream file(path, std::ios::binary);
@@ -210,6 +215,14 @@ void Session::handle_request_() {
         scrape_metrics(*this);
         return;
       }
+      if (target == "/benchmarks" || target == "/benchmarks/") {
+        list_benchmark_files_();
+        return;
+      }
+      if (target.rfind("/benchmarks/", 0) == 0) {
+        serve_benchmark_file_(target);
+        return;
+      }
       if (target == "/v1/models") {
         list_models(*this);
         return;
@@ -359,6 +372,84 @@ void Session::serve_web_asset_(const std::string &target) {
       http::status::ok, req_.version());
   res->set(http::field::server, "zinferlm-server");
   res->set(http::field::content_type, mime_type_for(path));
+  res->keep_alive(req_.keep_alive());
+  res->body() = std::move(body);
+  res->prepare_payload();
+  send_response_(res);
+}
+
+void Session::list_benchmark_files_() {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path directory(kBenchmarksRoot);
+  if (!fs::is_directory(directory, ec) || ec) {
+    send_json_response(
+        http::status::not_found,
+        zinferlm::serve::error_body(
+            std::string("Benchmarks directory not found: ") + kBenchmarksRoot,
+            "not_found_error"));
+    return;
+  }
+
+  std::vector<std::string> names;
+  for (const auto &entry : fs::directory_iterator(directory, ec)) {
+    if (ec) break;
+    std::error_code file_ec;
+    if (!entry.is_regular_file(file_ec) || file_ec) {
+      file_ec.clear();
+      continue;
+    }
+    const std::string name = entry.path().filename().string();
+    if (name.size() > 5 && name.ends_with(".json")) {
+      names.push_back(name);
+    }
+  }
+
+  if (ec) {
+    send_json_response(
+        http::status::internal_server_error,
+        zinferlm::serve::error_body("Could not list the benchmarks directory.",
+                                    "server_error"));
+    return;
+  }
+
+  std::sort(names.begin(), names.end());
+  json::array files;
+  for (const auto &name : names) {
+    files.emplace_back(name);
+  }
+  json::object payload;
+  payload["files"] = std::move(files);
+  send_json_response(http::status::ok, std::move(payload));
+}
+
+void Session::serve_benchmark_file_(const std::string &target) {
+  static constexpr std::string_view kPrefix = "/benchmarks/";
+  const std::string name = target.substr(kPrefix.size());
+  // Only plain JSON files directly inside benchmarks/ are exposed.
+  if (name.empty() || !name.ends_with(".json") ||
+      name.find("..") != std::string::npos ||
+      name.find('/') != std::string::npos ||
+      name.find('\\') != std::string::npos) {
+    send_json_response(http::status::not_found,
+                       zinferlm::serve::error_body("Not found: " + target,
+                                                   "not_found_error"));
+    return;
+  }
+
+  const std::string path = std::string(kBenchmarksRoot) + "/" + name;
+  std::string body = read_file(path);
+  if (body.empty()) {
+    send_json_response(http::status::not_found,
+                       zinferlm::serve::error_body("Not found: " + target,
+                                                   "not_found_error"));
+    return;
+  }
+
+  auto res = std::make_shared<http::response<http::string_body>>(
+      http::status::ok, req_.version());
+  res->set(http::field::server, "zinferlm-server");
+  res->set(http::field::content_type, "application/json");
   res->keep_alive(req_.keep_alive());
   res->body() = std::move(body);
   res->prepare_payload();

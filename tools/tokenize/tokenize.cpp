@@ -54,7 +54,7 @@ int main(int argc, char *argv[])
   }
 
   auto &model = zinferlm::Model::instance();
-  zinferlm::Tokenizer tokenizer = zinferlm::Tokenizer::for_model(model);
+  zinferlm::Tokenizer& tokenizer = zinferlm::Tokenizer::instance(model);
 
   auto token_ids = tokenizer.tokenize(prompt);
 

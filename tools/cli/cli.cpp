@@ -74,7 +74,7 @@ int main(int argc, char *argv[]) {
       std::string args =
           (space != std::string::npos) ? input.substr(space + 1) : "";
       if (cmd == "/tokenize") {
-        zinferlm::Tokenizer tokenizer = zinferlm::Tokenizer::for_model(model);
+        zinferlm::Tokenizer& tokenizer = zinferlm::Tokenizer::instance(model);
         auto tokens = tokenizer.tokenize(args);
         for (auto &t : tokens)
           std::cout << t << " ";
