@@ -45,8 +45,8 @@ void InferenceWorker::init_metrics() {
 
 std::vector<int32_t> InferenceWorker::tokenize(const std::string &task_id,
                                                std::string input) {
-  thread_local Tokenizer tokenizer =
-      Tokenizer::for_model(zinferlm::Model::instance());
+  thread_local Tokenizer& tokenizer =
+      Tokenizer::instance(zinferlm::Model::instance());
 
   LOG_INF("tokenizer started: task_id=%s input_chars=%zu\n", task_id.c_str(),
           input.size());
@@ -57,8 +57,8 @@ std::vector<int32_t> InferenceWorker::tokenize(const std::string &task_id,
     tokens = tokenizer.tokenize(input);
   }
   metrics_.tokenizer_duration->Observe(tokenizer_duration / 1000.0);
-  LOG_INF("tokenizer completed: task_id=%s tokens=%zu\n", task_id.c_str(),
-          tokens.size());
+  LOG_INF("tokenizer completed: task_id=%s tokens=%zu duration(ms)=%.2f\n",
+          task_id.c_str(), tokens.size(), tokenizer_duration);
   if (tokens.empty()) {
     LOG_WRN("tokenizer produced 0 tokens for task_id=%s\n", task_id.c_str());
   }

@@ -90,7 +90,7 @@ memory_plan_t plan_memory(const char *model_path, const config_t &cfg,
                 static_cast<int>(mcfg.nkv), static_cast<int>(d_head),
                 GGML_TYPE_F16);
 
-  Inference inference(&cache, true);
+  Inference inference(true);
   plan.compute = inference.compute_size();
   plan.graph_metadata = inference.metadata_size();
 

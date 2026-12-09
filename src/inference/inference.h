@@ -6,6 +6,7 @@
 #include <prometheus/gauge.h>
 #include <prometheus/info.h>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -15,12 +16,16 @@
 #include <zinferlm/models.h>
 
 #include "engine/debug.h"
-#include "kv_cache/cache.h"
+#include "graph.hpp"
 #include "models/model_impl.h"
 #include "sampling/samplers.h"
 
 namespace zinferlm {
 namespace internal {
+enum SeqType {
+  DECODE_ONLY,
+  MIXED,
+};
 
 struct runtime_metrics_t {
   prometheus::Family<prometheus::Gauge> *reserved_memory_size;
@@ -29,6 +34,8 @@ struct runtime_metrics_t {
   prometheus::Family<prometheus::Gauge> *max_batched_tokens_per_step;
   prometheus::Family<prometheus::Gauge> *prefill_chunk_size;
 };
+
+constexpr std::pair<size_t, size_t> CTX_BUCKET_RANGE = {256, 4096};
 
 class Inference {
 private:
@@ -43,32 +50,32 @@ private:
   size_t metadata_size_ = 0;
   std::vector<size_t> backend_sizes_;
 
-  ggml_context *ctx_ = nullptr;
-  std::vector<uint8_t> ctx_buffer_;
-  ggml_cgraph *gf_ = nullptr;
-  ggml_tensor *output_ = nullptr;
-
-  KVCache *cache_;
+  std::unordered_map<size_t, ggml_cgraph *> cached_graphs_;
 
   bool debug_ = false;
   DebugCallbackData debug_cb_data_;
 
   runtime_metrics_t metrics_;
 
-  ggml_context *init_context(uint64_t op_estimate);
-  ggml_cgraph *new_graph(size_t n_tokens, size_t total_filled);
+  ggml_cgraph *new_graph_(size_t n_tokens, size_t total_filled);
+  ggml_cgraph *create_graph_(const graph_input_t &input, size_t n_tokens,
+                             size_t total_filled);
   void set_output(ggml_tensor *out);
-  bool prepare(ggml_tensor *additional_input);
-  void compute(const model_input_t &input);
+  bool prepare(ComputeGraph &graph);
+  void compute(ggml_cgraph *gf, const graph_input_t &input);
   bool reserve_memory();
   void init_metrics();
+  void init_ctx_(size_t n_op);
+  void pad_input_(graph_input_t &input, size_t total_filled,
+                  size_t aligned_ctx);
 
 public:
-  explicit Inference(KVCache *cache, uint32_t p_chunk_size, bool dry_run = false);
-  ~Inference();
+  explicit Inference(uint32_t p_chunk_size, bool dry_run = false);
   std::string invoke(std::string input, uint32_t max_tokens);
-  std::pair<std::vector<float>, int64_t>
-  predict(const model_input_t &input, size_t n_tokens, size_t total_filled);
+  std::pair<std::vector<float>, int64_t> predict(graph_input_t &input,
+                                                 size_t n_tokens,
+                                                 size_t total_filled,
+                                                 SeqType seq_type);
 
   // Bytes reserved for compute buffers (all backends).
   size_t compute_size() const { return size_; }

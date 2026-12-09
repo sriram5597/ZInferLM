@@ -18,8 +18,8 @@
 #include <zinferlm/models.h>
 #include <zinferlm/tokenizer.h>
 
+#include "graph.hpp"
 #include "inference.h"
-#include "kv_cache/cache.h"
 #include "logging/log.h"
 #include "metrics/metrics.hpp"
 #include "models/model_impl.h"
@@ -28,8 +28,8 @@
 namespace zinferlm {
 namespace internal {
 
-Inference::Inference(KVCache *cache, uint32_t p_chunk, bool dry_run)
-    : dry_run_(dry_run), cache_(cache), prefill_chunksize_(p_chunk) {
+Inference::Inference(uint32_t p_chunk, bool dry_run)
+    : dry_run_(dry_run), prefill_chunksize_(p_chunk) {
   auto &model_impl = zinferlm::Model::instance().impl();
   auto backend_ptrs = model_impl.backends();
   sched_ = ggml_backend_sched_ptr{ggml_backend_sched_new(
@@ -46,23 +46,11 @@ bool Inference::reserve_memory() {
   max_batched_tokens_per_step_ = app_cfg.max_batched_tokens_per_step;
   auto &model_impl = zinferlm::Model::instance().impl();
   zinferlm::model_config_t cfg = model_impl.config();
-  const uint64_t max_tokens = max_batched_tokens_per_step_ * app_cfg.max_tokens;
-  const uint64_t max_ctx = max_batched_tokens_per_step_ * app_cfg.max_ctx;
-  ggml_init_params params = {
-      .mem_size = cfg.n_blocks * 256 * ggml_tensor_overhead(),
-      .mem_buffer = nullptr,
-      .no_alloc = true,
-  };
-  ggml_context *mctx = ggml_init(params);
-  ggml_cgraph *mgf = ggml_new_graph(mctx);
-  model_impl.create_input_tensors(mctx, max_tokens, max_ctx);
-  ggml_tensor *out = model_impl.build_graph(mctx, mgf, cache_);
-  ggml_tensor *out_rows = ggml_new_tensor_1d(
-      mctx, GGML_TYPE_I32, app_cfg.max_batched_tokens_per_step);
-  ggml_set_input(out_rows);
-  ggml_tensor *aggregated_out = ggml_get_rows(mctx, out, out_rows);
+  const uint64_t max_tokens = app_cfg.max_tokens;
+  const uint64_t max_ctx = app_cfg.max_ctx;
 
-  ggml_build_forward_expand(mgf, aggregated_out);
+  ComputeGraph graph = ComputeGraph::create_graph(max_tokens, max_ctx,
+                                                  max_batched_tokens_per_step_);
 
   metrics_.max_ctx->Add({}).Set(max_ctx);
   metrics_.max_output_tokens->Add({}).Set(max_tokens);
@@ -71,12 +59,7 @@ bool Inference::reserve_memory() {
   metrics_.prefill_chunk_size->Add({}).Set(prefill_chunksize_);
 
   if (!dry_run_) {
-    for (ggml_tensor *t : model_impl.get_input_tensors()) {
-      ggml_backend_sched_set_tensor_backend(sched_.get(), t,
-                                            model_impl.get_backend());
-    }
-    ggml_backend_sched_set_tensor_backend(sched_.get(), out_rows,
-                                          model_impl.get_backend());
+    graph.set_backend(sched_.get(), model_impl.get_backend());
   }
 
   std::vector<ggml_backend *> backends = model_impl.backends();
@@ -92,11 +75,11 @@ bool Inference::reserve_memory() {
 
     ggml_gallocr_t galloc =
         ggml_gallocr_new_n(bufts.data(), static_cast<int>(bufts.size()));
-    ggml_gallocr_reserve_n_size(galloc, mgf, nullptr, nullptr,
+    ggml_gallocr_reserve_n_size(galloc, graph.graph(), nullptr, nullptr,
                                 backend_sizes_.data());
     ggml_gallocr_free(galloc);
   } else {
-    ok = ggml_backend_sched_reserve(sched_.get(), mgf);
+    ok = ggml_backend_sched_reserve(sched_.get(), graph.graph());
     if (ok) {
       for (size_t i = 0; i < backends.size(); i++) {
         backend_sizes_[i] =
@@ -112,7 +95,7 @@ bool Inference::reserve_memory() {
   for (size_t bytes : backend_sizes_) {
     size_ += bytes;
   }
-  metadata_size_ = ggml_used_mem(mctx);
+  metadata_size_ = ggml_used_mem(graph.ctx());
 
   if (ok) {
     LOG_INF("compute buffers reserved: max_tokens=%zu max_ctx=%zu "
@@ -128,59 +111,23 @@ bool Inference::reserve_memory() {
             (size_t)max_tokens, (size_t)max_ctx);
     throw std::runtime_error("Unable to allocate memory");
   }
-  ggml_free(mctx);
-  cache_->reset();
   reserved = ok;
   return ok;
 }
 
-ggml_context *Inference::init_context(uint64_t n_op_estimate) {
-  uint64_t ctx_size = n_op_estimate * ggml_tensor_overhead() +
-                      ggml_graph_overhead_custom(n_op_estimate, false) + 1024;
-  if (ctx_buffer_.size() < ctx_size) {
-    ctx_buffer_.resize(ctx_size);
-  }
-  ggml_init_params params = {
-      .mem_size = ctx_size, .mem_buffer = ctx_buffer_.data(), .no_alloc = true};
-  if (ctx_) {
-    ggml_free(ctx_);
-  }
-  ctx_ = ggml_init(params);
-  return ctx_;
-}
-
-Inference::~Inference() { ggml_free(ctx_); }
-
-ggml_cgraph *Inference::new_graph(size_t n_tokens, size_t total_filled) {
-  gf_ = ggml_new_graph(ctx_);
-  zinferlm::Model::instance().impl().create_input_tensors(ctx_, n_tokens,
-                                                          total_filled);
-  return gf_;
-}
-
-void Inference::set_output(ggml_tensor *out) {
-  output_ = out;
-  ggml_build_forward_expand(gf_, output_);
-}
-
-bool Inference::prepare(ggml_tensor *additional_input) {
+bool Inference::prepare(ComputeGraph &graph) {
   auto &model_impl = zinferlm::Model::instance().impl();
   ggml_backend_sched_reset(sched_.get());
-  for (ggml_tensor *t : model_impl.get_input_tensors()) {
-    ggml_backend_sched_set_tensor_backend(sched_.get(), t,
-                                          model_impl.get_backend());
-  }
-  ggml_backend_sched_set_tensor_backend(sched_.get(), additional_input,
-                                        model_impl.get_backend());
+  graph.set_backend(sched_.get(), model_impl.get_backend());
 
-  if (!ggml_backend_sched_alloc_graph(sched_.get(), gf_)) {
+  if (!ggml_backend_sched_alloc_graph(sched_.get(), graph.graph())) {
     LOG_ERR("Failed to allocate scheduler memory\n");
     return false;
   }
   return true;
 }
 
-void Inference::compute(const model_input_t &input) {
+void Inference::compute(ggml_cgraph *gf, const graph_input_t &input) {
   auto nvtx_cb = [](ggml_tensor *t, bool ask, void *user_data) -> bool {
     if (ask) {
       const char *label = (t->name[0] != '\0') ? t->name : ggml_op_name(t->op);
@@ -194,8 +141,6 @@ void Inference::compute(const model_input_t &input) {
     debug_cb_data_ = {debug_, {}};
     ggml_backend_sched_set_eval_callback(sched_.get(), debug_eval_callback,
                                          &debug_cb_data_);
-  } else {
-    ggml_backend_sched_set_eval_callback(sched_.get(), nvtx_cb, nullptr);
   }
 
   if (debug_) {
@@ -207,51 +152,38 @@ void Inference::compute(const model_input_t &input) {
   }
 
   nvtxRangePushA("graph_compute");
-  auto status = ggml_backend_sched_graph_compute(sched_.get(), gf_);
+  auto status = ggml_backend_sched_graph_compute(sched_.get(), gf);
   nvtxRangePop();
   if (status != GGML_STATUS_SUCCESS) {
     LOG_ERR("Graph compute failed with status: %d\n", (int)status);
   }
 }
 
-std::pair<std::vector<float>, int64_t>
-Inference::predict(const model_input_t &input, size_t n_tokens,
-                   size_t total_filled) {
+std::pair<std::vector<float>, int64_t> Inference::predict(graph_input_t &input,
+                                                          size_t n_tokens,
+                                                          size_t total_filled,
+                                                          SeqType seq_type) {
   GGML_ASSERT(!dry_run_ && "predict() on a measure-only Inference");
   auto &model_impl = zinferlm::Model::instance().impl();
   zinferlm::model_config_t cfg = model_impl.config();
   double init_duration;
-  ggml_tensor *aggregated_out;
-  {
-    ScopedObserver _(&init_duration);
-    init_context(cfg.n_blocks * 64 + 256);
-    new_graph(n_tokens, total_filled);
-    ggml_tensor *output = model_impl.build_graph(ctx_, gf_, cache_);
-    ggml_tensor *out_rows =
-        ggml_new_tensor_1d(ctx_, GGML_TYPE_I32, input.offsets.size());
-    ggml_set_input(out_rows);
-    aggregated_out = ggml_get_rows(ctx_, output, out_rows);
-    set_output(aggregated_out);
-    if (!prepare(out_rows)) {
-      return {};
-    }
-    model_impl.set_inputs(input);
-    ggml_backend_tensor_set(out_rows, input.offsets.data(), 0,
-                            out_rows->ne[0] * ggml_type_size(GGML_TYPE_I32));
-  }
-  LOG_DBG("Inputs initialized duration(ms)=%f\n", init_duration);
+  ComputeGraph graph =
+      ComputeGraph::create_graph(n_tokens, total_filled, input.offsets.size());
+  prepare(graph);
+  graph.set_input(input);
 
   double compute_duration;
   {
     ScopedObserver _(&compute_duration);
-    compute(input);
+    compute(graph.graph(), input);
   }
   LOG_DBG("compute completed duration(ms)=%f\n", compute_duration);
-  std::vector<float> logits(input.offsets.size() * aggregated_out->ne[0]);
-  ggml_backend_tensor_get(aggregated_out, logits.data(), 0,
-                          aggregated_out->ne[0] * aggregated_out->ne[1] *
-                              ggml_type_size(aggregated_out->type));
-  return std::make_pair(logits, aggregated_out->ne[0]);
+  ggml_tensor *output = graph.output();
+  std::vector<float> logits(input.offsets.size() * output->ne[0]);
+  ggml_backend_tensor_get(output, logits.data(), 0,
+                          output->ne[0] * output->ne[1] *
+                              ggml_type_size(output->type));
+  return std::make_pair(logits, output->ne[0]);
 }
 
 void Inference::init_metrics() {

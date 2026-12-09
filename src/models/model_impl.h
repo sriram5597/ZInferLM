@@ -22,17 +22,10 @@ namespace internal {
 
 class KVCache;
 
+struct graph_inp_tensors_t;
+
 struct model_metrics_t {
   prometheus::Family<prometheus::Gauge> *model_size;
-};
-
-struct model_input_t {
-  std::vector<int32_t> tokens;
-  std::vector<int32_t> positions;
-  std::vector<ggml_fp16_t> causal_mask;
-  std::vector<int32_t> cache_lookup_rows;
-  std::vector<int64_t> cache_write_rows;
-  std::vector<int32_t> offsets;
 };
 
 // Internal model implementation interface. Concrete models (e.g. QwenModel)
@@ -45,13 +38,11 @@ public:
 
   // Graph-building surface (implemented by concrete models).
   virtual ggml_tensor *build_graph(ggml_context *ctx, ggml_cgraph *gf,
-                                   KVCache *cache) = 0;
+                                   graph_inp_tensors_t inp_tensors) = 0;
   virtual void summary() = 0;
 
-  void create_input_tensors(ggml_context *ctx, size_t n_tokens,
-                            size_t total_filled);
   std::vector<ggml_tensor *> get_input_tensors();
-  void set_inputs(const model_input_t &input);
+  void set_cache(KVCache *cache) { cache_ = cache; }
 
   // Metadata passthrough.
   zinferlm::model_info_t info() const;
@@ -84,12 +75,10 @@ protected:
   std::unordered_map<std::string, ggml_tensor *> tensor_map_;
   std::unique_ptr<ModelLoader> loader_;
   std::vector<ggml_backend_ptr> backends_;
-  std::vector<ggml_tensor *> input_tensors_;
   uint64_t model_size_ = 0;
   model_metrics_t metrics_;
+  KVCache *cache_ = nullptr;
 
-  void build_mask(std::vector<ggml_fp16_t> &mask, const int filled,
-                  const int size);
   void init_metrics();
   void dma_copy_tensors_();
   size_t get_total_vram_bytes_();

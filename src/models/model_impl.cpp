@@ -1,11 +1,8 @@
 #include "ggml-alloc.h"
 #include "ggml-cpp.h"
 #include <algorithm>
-#include <array>
-#include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <iostream>
 #include <memory>
 #include <prometheus/gauge.h>
 #include <stdexcept>
@@ -241,56 +238,6 @@ ggml_tensor *ModelImpl::get_tensor_(std::string name) {
     return it->second;
   }
   return nullptr;
-}
-
-void ModelImpl::create_input_tensors(ggml_context *ctx, size_t n_tokens,
-                                     size_t total_filled) {
-  ggml_tensor *input = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_tokens);
-  ggml_set_input(input);
-  ggml_set_name(input, "input");
-
-  ggml_tensor *positions = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_tokens);
-  ggml_set_input(positions);
-  ggml_set_name(positions, "positions");
-
-  ggml_tensor *mask =
-      ggml_new_tensor_2d(ctx, GGML_TYPE_F16, total_filled, n_tokens);
-  ggml_set_input(mask);
-  ggml_set_name(mask, "mask");
-
-  ggml_tensor *lookup_rows =
-      ggml_new_tensor_1d(ctx, GGML_TYPE_I32, total_filled);
-  ggml_set_input(lookup_rows);
-  ggml_set_name(lookup_rows, "lookup_rows");
-
-  ggml_tensor *write_rows = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, n_tokens);
-  ggml_set_input(write_rows);
-  ggml_set_name(write_rows, "write_rows");
-
-  input_tensors_ = {input, positions, mask, lookup_rows, write_rows};
-}
-
-std::vector<ggml_tensor *> ModelImpl::get_input_tensors() {
-  return input_tensors_;
-}
-
-void ModelImpl::set_inputs(const model_input_t &input) {
-  ggml_tensor *tokens = input_tensors_[0];
-  ggml_tensor *positions = input_tensors_[1];
-  ggml_tensor *mask = input_tensors_[2];
-  ggml_tensor *lookup_rows = input_tensors_[3];
-  ggml_tensor *write_rows = input_tensors_[4];
-
-  ggml_backend_tensor_set(tokens, input.tokens.data(), 0,
-                          input.tokens.size() * sizeof(int32_t));
-  ggml_backend_tensor_set(positions, input.positions.data(), 0,
-                          input.positions.size() * sizeof(int32_t));
-  ggml_backend_tensor_set(mask, input.causal_mask.data(), 0,
-                          input.causal_mask.size() * sizeof(ggml_fp16_t));
-  ggml_backend_tensor_set(lookup_rows, input.cache_lookup_rows.data(), 0,
-                          input.cache_lookup_rows.size() * sizeof(int32_t));
-  ggml_backend_tensor_set(write_rows, input.cache_write_rows.data(), 0,
-                          input.cache_write_rows.size() * sizeof(int64_t));
 }
 
 zinferlm::model_info_t ModelImpl::info() const { return loader_->info(); }

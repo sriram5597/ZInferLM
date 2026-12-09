@@ -59,15 +59,18 @@ size_t KVCache::reserve_memory(size_t avail_mem, size_t max_ctx, bool dry_run) {
   if (dry_run) {
     return total_blocks_ * size_per_block_;
   }
-  size_t min_req_mem = max_ctx * (size_per_block_ / block_size_);
-  GGML_ASSERT(avail_mem > min_req_mem && "Minimum memory requirement is not met");
+  size_t min_req_mem = max_ctx * (size_per_block_ / block_size_) + 1;
+  GGML_ASSERT(avail_mem > min_req_mem &&
+              "Minimum memory requirement is not met");
   LOG_INF("Creating kv cache layers=%d, block_size=%d, total_blocks=%zu, "
           "size_per_block=%zu, reserved_size=%zu, min_memory_required=%zu\n",
           layers_, block_size_, total_blocks_, size_per_block_,
           size_per_block_ * total_blocks_, min_req_mem);
   create_pool_();
-  free_.resize(total_blocks_, false);
-  blocks_.resize(total_blocks_);
+  pad_block_ = total_blocks_ - 1;
+  free_.resize(total_blocks_ - 1, false);
+  blocks_.resize(total_blocks_ - 1);
+  total_blocks_--;
   metrics_.total_blocks->Add({{{"device", ggml_backend_name(backend_)}}})
       .Set(total_blocks_);
   buffer_ = ggml_backend_buffer_ptr{ggml_backend_alloc_ctx_tensors_from_buft(

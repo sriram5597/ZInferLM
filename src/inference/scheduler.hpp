@@ -89,7 +89,7 @@ private:
 
   std::unique_ptr<KVCache> cache_;
   std::unique_ptr<Inference> runtime_;
-  Tokenizer tokenizer_;
+  Tokenizer &tokenizer_;
   scheduler_metrics_t metrics_{};
 
   explicit InferenceScheduler();
@@ -98,13 +98,14 @@ private:
   bool update_seq_(int slot_id, const std::pair<uint64_t, float> &sample,
                    std::chrono::steady_clock::time_point &computed_time);
   void step_();
-  void build_causal_mask_(model_input_t &input, size_t total_filled);
-  void build_input_(int slot_id, model_input_t &inp);
+  void build_causal_mask_(graph_input_t &input, size_t total_filled, size_t pad_len);
+  void build_input_(int slot_id, graph_input_t &inp);
   void complete_sequence_(int slot_id);
-  void init_cache_info_(int slot_id, model_input_t &input);
+  void init_cache_info_(int slot_id, graph_input_t &input);
   StreamStatus get_seq_status_(const std::string &token,
                                seq_info_t &current_seq, std::string &emitted);
   void init_metrics();
+  void pad_input_(graph_input_t &input, size_t pad_len);
 
 public:
   ~InferenceScheduler();

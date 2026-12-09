@@ -1,6 +1,7 @@
 #include "samplers.h"
 #include "logging/log.h"
 
+#include "metrics/metrics.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -109,23 +110,33 @@ std::pair<uint64_t, float> Sampler::sample(std::span<const float> logits) {
   }
 
   if (temp_ <= 0.0f) {
+    LOG_DBG("Using greedy technique for sampling\n");
     return greedy_(logits);
   }
 
   std::vector<float> scaled;
   std::span<const float> in = logits;
   if (temp_ != 1.0f) {
-    scaled.assign(logits.begin(), logits.end());
-    for (auto &l : scaled) {
-      l /= temp_;
+
+    double temp_duration;
+    {
+      ScopedObserver _(&temp_duration);
+      scaled.assign(logits.begin(), logits.end());
+      for (auto &l : scaled) {
+        l /= temp_;
+      }
     }
+    LOG_DBG("Applying temperature temp=%.2f duration=%.2f\n", temp_,
+            temp_duration);
     in = scaled;
   }
 
   if (top_k_ > 0 && top_k_ < in.size()) {
+    LOG_DBG("Using top_k sampling top_k=%d\n", top_k_);
     return top_k_sample_(in);
   }
 
+  LOG_DBG("using top_p sampling top_p=%.2f\n", top_p_);
   return top_p_sample_(in);
 }
 

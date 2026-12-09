@@ -1,8 +1,6 @@
-#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include <ggml-backend.h>
@@ -11,25 +9,24 @@
 #include <zinferlm/models.h>
 #include <zinferlm/tokenizer.h>
 
-#include "engine/tensors.h"
+#include "inference/graph.hpp"
 #include "layers/layers.h"
 #include "model.h"
 
 namespace zinferlm {
 namespace internal {
 
-QwenModel::QwenModel(ModelLoader *l, bool cpu_only)
-    : ModelImpl(l, cpu_only) {}
+QwenModel::QwenModel(ModelLoader *l, bool cpu_only) : ModelImpl(l, cpu_only) {}
 
 ggml_tensor *QwenModel::build_graph(ggml_context *ctx, ggml_cgraph *gf,
-                                    KVCache *cache) {
+                                    graph_inp_tensors_t input_tensors) {
   uint32_t nblocks = loader_->model_config().n_blocks;
 
-  ggml_tensor *input = input_tensors_[0];
-  ggml_tensor *positions = input_tensors_[1];
-  ggml_tensor *mask = input_tensors_[2];
-  ggml_tensor *lookup_rows = input_tensors_[3];
-  ggml_tensor *write_rows = input_tensors_[4];
+  ggml_tensor *input = input_tensors.tokens;
+  ggml_tensor *positions = input_tensors.positions;
+  ggml_tensor *mask = input_tensors.causal_mask;
+  ggml_tensor *lookup_rows = input_tensors.cache_lookup_rows;
+  ggml_tensor *write_rows = input_tensors.cache_write_rows;
 
   ggml_tensor *cur = input;
 
@@ -41,7 +38,7 @@ ggml_tensor *QwenModel::build_graph(ggml_context *ctx, ggml_cgraph *gf,
 
     GroupedAttentionHead attn =
         create_attention_layer_(ctx, gf, positions, mask, lookup_rows,
-                                write_rows, blk + ".attn", i, cache);
+                                write_rows, blk + ".attn", i, cache_);
     cur = attn(cur);
 
     SwigLU ffn = create_ffn_layer_(ctx, blk + ".ffn", i);

@@ -1,9 +1,7 @@
 #pragma once
 
 #include <cstdint>
-#include <memory>
 #include <string>
-#include <vector>
 
 #include <ggml-cpp.h>
 #include <ggml.h>
@@ -14,6 +12,8 @@
 
 namespace zinferlm {
 namespace internal {
+
+struct graph_inp_tensors_t;
 
 class QwenModel : public ModelImpl {
 private:
@@ -26,15 +26,15 @@ private:
   GroupedAttentionHead
   create_attention_layer_(ggml_context *ctx, ggml_cgraph *gf,
                           ggml_tensor *positions, ggml_tensor *mask,
-                          ggml_tensor *lookup_rows, ggml_tensor* write_rows, std::string layer_name,
-                          int block_id, KVCache *cache);
+                          ggml_tensor *lookup_rows, ggml_tensor *write_rows,
+                          std::string layer_name, int block_id, KVCache *cache);
   SwigLU create_ffn_layer_(ggml_context *ctx, std::string layer_name,
                            int block_id);
 
 public:
   QwenModel(ModelLoader *f, bool cpu_only = false);
   ggml_tensor *build_graph(ggml_context *ctx, ggml_cgraph *gf,
-                           KVCache *cache) override;
+                           graph_inp_tensors_t inp_tensors) override;
   void summary() override;
 };
 
