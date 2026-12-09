@@ -428,9 +428,7 @@ bool InferenceScheduler::update_seq_(
 
 void InferenceScheduler::pad_input_(graph_input_t &input, size_t pad_len) {
   for (size_t i = 0; i < pad_len; i++) {
-    for (int i = 0; i < cache_->block_size(); i++) {
-      input.cache_lookup_rows.push_back((int32_t)cache_->pad_block() + i);
-    }
+    input.cache_lookup_rows.push_back((int32_t)cache_->pad_block() + i);
   }
 }
 
@@ -460,20 +458,22 @@ void InferenceScheduler::step_() {
   }
   size_t aligned_ctx =
       std::max(std::bit_ceil(total_filled), CTX_BUCKET_RANGE.first);
-  // size_t pad_len = aligned_ctx - total_filled;
-  // if (aligned_ctx >= CTX_BUCKET_RANGE.second ||
-  //     total_tokens != active_seq_count_) {
-  //   pad_len = 0;
-  // }
-  // if (pad_len > 0) {
-  //   LOG_DBG("Padding input pad_len=%zu, ctx_len=%zu, aligned_ctx=%zu\n",
-  //           pad_len, total_filled, aligned_ctx);
-  //   // pad_input_(input, pad_len);
-  // }
-  input.causal_mask.resize(total_tokens * (total_filled + 0));
-  build_causal_mask_(input, total_filled, 0);
-  LOG_DBG("step: batch=%zu tokens=%zu filled=%zu\n", active_slots_.size(),
-          total_tokens, total_filled);
+  size_t pad_len = aligned_ctx - total_filled;
+  SeqType seq_type = SeqType::MIXED;
+  if (aligned_ctx >= CTX_BUCKET_RANGE.second ||
+      total_tokens != active_seq_count_) {
+    pad_len = 0;
+  }
+  if (pad_len > 0) {
+    LOG_DBG("Padding input pad_len=%zu, ctx_len=%zu, aligned_ctx=%zu\n",
+            pad_len, total_filled, aligned_ctx);
+    pad_input_(input, pad_len);
+    seq_type = SeqType::DECODE_ONLY;
+  }
+  input.causal_mask.resize(total_tokens * (total_filled + pad_len));
+  build_causal_mask_(input, total_filled, pad_len);
+  LOG_DBG("step: batch=%zu tokens=%zu filled=%zu pad_len=%zu\n",
+          active_slots_.size(), total_tokens, total_filled, pad_len);
   for (auto slot : active_slots_) {
     const seq_info_t &info = seq_list_[slot].value();
     LOG_DBG("step slot: slot=%d seq=%s status=%s seq_len=%zu past=%zu\n", slot,
@@ -482,7 +482,7 @@ void InferenceScheduler::step_() {
   }
   const auto t_start = std::chrono::steady_clock::now();
   std::pair<std::vector<float>, int64_t> res =
-      runtime_->predict(input, total_tokens, total_filled, SeqType::MIXED);
+      runtime_->predict(input, total_tokens, total_filled + pad_len, seq_type);
   const std::chrono::duration<double, std::milli> elapsed =
       std::chrono::steady_clock::now() - t_start;
   LOG_DBG("step compute: tokens=%zu elapsed_ms=%.2f\n", total_tokens,

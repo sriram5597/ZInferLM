@@ -50,24 +50,20 @@ private:
   size_t metadata_size_ = 0;
   std::vector<size_t> backend_sizes_;
 
-  std::unordered_map<size_t, ggml_cgraph *> cached_graphs_;
+  std::unordered_map<size_t, ComputeGraph> cached_graphs_;
 
   bool debug_ = false;
   DebugCallbackData debug_cb_data_;
 
   runtime_metrics_t metrics_;
 
-  ggml_cgraph *new_graph_(size_t n_tokens, size_t total_filled);
-  ggml_cgraph *create_graph_(const graph_input_t &input, size_t n_tokens,
-                             size_t total_filled);
   void set_output(ggml_tensor *out);
   bool prepare(ComputeGraph &graph);
   void compute(ggml_cgraph *gf, const graph_input_t &input);
   bool reserve_memory();
   void init_metrics();
-  void init_ctx_(size_t n_op);
-  void pad_input_(graph_input_t &input, size_t total_filled,
-                  size_t aligned_ctx);
+  ComputeGraph get_graph_(size_t n_tokens, size_t ctx_len,
+                          size_t max_tokens_per_step, SeqType seq_type);
 
 public:
   explicit Inference(uint32_t p_chunk_size, bool dry_run = false);

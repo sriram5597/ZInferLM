@@ -9,11 +9,6 @@
 namespace zinferlm {
 namespace internal {
 
-ComputeGraph &ComputeGraph::instance() {
-  static ComputeGraph inst;
-  return inst;
-}
-
 void ComputeGraph::create_ctx_() {
   auto cfg = zinferlm::Model::instance().config();
   size_t op_estimate = cfg.n_blocks * 64 + 256;

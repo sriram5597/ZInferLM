@@ -34,19 +34,17 @@ private:
   graph_inp_tensors_t inp_tensors_;
 
   void create_ctx_();
-  ComputeGraph() = default;
 
   graph_inp_tensors_t create_input_tensors_(size_t n_tokens, size_t ctx_len,
                                             size_t tokens_per_step);
-  void init(size_t n_tokens, size_t ctx_len,
-                                   size_t tokens_per_step);
+  void init(size_t n_tokens, size_t ctx_len, size_t tokens_per_step);
 
 public:
+  ComputeGraph() = default;
   ggml_cgraph *get_graph(const graph_input_t &input, size_t ctx_len,
                          size_t n_tokens);
   static ComputeGraph create_graph(size_t n_tokens, size_t ctx_len,
                                    size_t tokens_per_step);
-  static ComputeGraph &instance();
   void set_backend(ggml_backend_sched *sched, ggml_backend *backend);
   void set_input(const graph_input_t &input);
 

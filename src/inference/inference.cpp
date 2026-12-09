@@ -167,8 +167,16 @@ std::pair<std::vector<float>, int64_t> Inference::predict(graph_input_t &input,
   auto &model_impl = zinferlm::Model::instance().impl();
   zinferlm::model_config_t cfg = model_impl.config();
   double init_duration;
-  ComputeGraph graph =
-      ComputeGraph::create_graph(n_tokens, total_filled, input.offsets.size());
+  ComputeGraph graph;
+  if (seq_type == SeqType::DECODE_ONLY &&
+      cached_graphs_.contains(total_filled)) {
+    graph = std::move(cached_graphs_[total_filled]);
+    LOG_DBG("Reusing graph ctx_len=%zu\n", total_filled);
+  } else {
+    graph = ComputeGraph::create_graph(n_tokens, total_filled,
+                                       input.offsets.size());
+  }
+
   prepare(graph);
   graph.set_input(input);
 
@@ -183,6 +191,10 @@ std::pair<std::vector<float>, int64_t> Inference::predict(graph_input_t &input,
   ggml_backend_tensor_get(output, logits.data(), 0,
                           output->ne[0] * output->ne[1] *
                               ggml_type_size(output->type));
+  if (seq_type == SeqType::DECODE_ONLY &&
+      total_filled < CTX_BUCKET_RANGE.second) {
+    cached_graphs_[total_filled] = std::move(graph);
+  }
   return std::make_pair(logits, output->ne[0]);
 }
 
