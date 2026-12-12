@@ -1,3 +1,4 @@
+#include <bit>
 #include <cassert>
 #include <cstdint>
 #include <cub/detail/nvtx.cuh>
@@ -23,17 +24,19 @@
 #include "logging/log.h"
 #include "metrics/metrics.hpp"
 #include "models/model_impl.h"
-#include "zinferlm/config.hpp"
 
 namespace zinferlm {
 namespace internal {
 
-Inference::Inference(uint32_t p_chunk, bool dry_run)
-    : dry_run_(dry_run), prefill_chunksize_(p_chunk) {
+Inference::Inference(size_t max_ctx, size_t max_tokens, size_t tokens_per_step,
+                     bool dry_run)
+    : dry_run_(dry_run), max_ctx_(max_ctx), max_tokens_(max_tokens),
+      max_batched_tokens_per_step_(tokens_per_step) {
   auto &model_impl = zinferlm::Model::instance().impl();
   auto backend_ptrs = model_impl.backends();
   sched_ = ggml_backend_sched_ptr{ggml_backend_sched_new(
       backend_ptrs.data(), nullptr, backend_ptrs.size(), 16384, false, true)};
+  cached_graphs_.resize(max_cached_graph_seq_size_);
   init_metrics();
   reserve_memory();
 }
@@ -42,21 +45,16 @@ bool Inference::reserve_memory() {
   if (reserved) {
     return true;
   }
-  auto app_cfg = zinferlm::ConfigManager::get_config();
-  max_batched_tokens_per_step_ = app_cfg.max_batched_tokens_per_step;
   auto &model_impl = zinferlm::Model::instance().impl();
   zinferlm::model_config_t cfg = model_impl.config();
-  const uint64_t max_tokens = app_cfg.max_tokens;
-  const uint64_t max_ctx = app_cfg.max_ctx;
 
-  ComputeGraph graph = ComputeGraph::create_graph(max_tokens, max_ctx,
+  ComputeGraph graph = ComputeGraph::create_graph(max_tokens_, max_ctx_,
                                                   max_batched_tokens_per_step_);
 
-  metrics_.max_ctx->Add({}).Set(max_ctx);
-  metrics_.max_output_tokens->Add({}).Set(max_tokens);
+  metrics_.max_ctx->Add({}).Set(max_ctx_);
+  metrics_.max_output_tokens->Add({}).Set(max_tokens_);
   metrics_.max_batched_tokens_per_step->Add({}).Set(
-      app_cfg.max_batched_tokens_per_step);
-  metrics_.prefill_chunk_size->Add({}).Set(prefill_chunksize_);
+      max_batched_tokens_per_step_);
 
   if (!dry_run_) {
     graph.set_backend(sched_.get(), model_impl.get_backend());
@@ -100,15 +98,14 @@ bool Inference::reserve_memory() {
   if (ok) {
     LOG_INF("compute buffers reserved: max_tokens=%zu max_ctx=%zu "
             "size=%zu metadata=%zu dry_run=%d\n",
-            (size_t)max_tokens, (size_t)max_ctx, size_, metadata_size_,
-            (int)dry_run_);
+            max_tokens_, max_ctx_, size_, metadata_size_, (int)dry_run_);
     for (size_t i = 0; i < backends.size(); i++) {
       LOG_INF("  backend %s: %zu bytes\n", ggml_backend_name(backends[i]),
               backend_sizes_[i]);
     }
   } else {
     LOG_ERR("compute buffer reservation FAILED (tokens=%zu ctx=%zu)\n",
-            (size_t)max_tokens, (size_t)max_ctx);
+            max_tokens_, max_ctx_);
     throw std::runtime_error("Unable to allocate memory");
   }
   reserved = ok;
@@ -168,9 +165,13 @@ std::pair<std::vector<float>, int64_t> Inference::predict(graph_input_t &input,
   zinferlm::model_config_t cfg = model_impl.config();
   double init_duration;
   ComputeGraph graph;
+  LOG_DBG("Running compute ctx_len=%zu, total_tokens=%zu\n", total_filled,
+          n_tokens);
+  int cached_seq = std::countr_zero(n_tokens);
   if (seq_type == SeqType::DECODE_ONLY &&
-      cached_graphs_.contains(total_filled)) {
-    graph = std::move(cached_graphs_[total_filled]);
+      cached_seq < max_cached_graph_seq_size_ &&
+      cached_graphs_[cached_seq].contains(total_filled)) {
+    graph = std::move(cached_graphs_[cached_seq][total_filled]);
     LOG_DBG("Reusing graph ctx_len=%zu\n", total_filled);
   } else {
     graph = ComputeGraph::create_graph(n_tokens, total_filled,
@@ -192,8 +193,9 @@ std::pair<std::vector<float>, int64_t> Inference::predict(graph_input_t &input,
                           output->ne[0] * output->ne[1] *
                               ggml_type_size(output->type));
   if (seq_type == SeqType::DECODE_ONLY &&
+      cached_seq < max_cached_graph_seq_size_ &&
       total_filled < CTX_BUCKET_RANGE.second) {
-    cached_graphs_[total_filled] = std::move(graph);
+    cached_graphs_[cached_seq][total_filled] = std::move(graph);
   }
   return std::make_pair(logits, output->ne[0]);
 }
@@ -219,10 +221,6 @@ void Inference::init_metrics() {
            .Name("zinfer_runtime_max_batches")
            .Help("Maximum batches the computation can handle")
            .Register(metrics.get_registry());
-  metrics_.prefill_chunk_size = &prometheus::BuildGauge()
-                                     .Name("zinfer_runtime_prefill_chunk_size")
-                                     .Help("Prefill chunk size")
-                                     .Register(metrics.get_registry());
 }
 } // namespace internal
 } // namespace zinferlm

@@ -95,7 +95,7 @@ Sampler::top_p_sample_(std::span<const float> logits) {
     }
   }
   prob_pairs.resize(cutoff_ind);
-  LOG_DBG("Cutoff size: %zu\n", cutoff_ind);
+  LOG_DBG("[Top-p Sample] Cutoff size: %zu\n", cutoff_ind);
   std::vector<double> weights(prob_pairs.size());
   for (size_t i = 0; i < weights.size(); i++) {
     weights[i] = static_cast<double>(prob_pairs[i].second / cum);

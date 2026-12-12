@@ -42,15 +42,17 @@ private:
   ggml_backend_sched_ptr sched_;
   Sampler sampler_;
 
-  int max_batched_tokens_per_step_ = 16;
-  uint32_t prefill_chunksize_ = 16;
+  uint32_t max_batched_tokens_per_step_ = 16;
+  size_t max_ctx_;
+  size_t max_tokens_;
   bool reserved = false;
   bool dry_run_ = false;
+  int max_cached_graph_seq_size_ = 6;
   size_t size_ = 0;
   size_t metadata_size_ = 0;
   std::vector<size_t> backend_sizes_;
 
-  std::unordered_map<size_t, ComputeGraph> cached_graphs_;
+  std::vector<std::unordered_map<size_t, ComputeGraph>> cached_graphs_;
 
   bool debug_ = false;
   DebugCallbackData debug_cb_data_;
@@ -66,7 +68,8 @@ private:
                           size_t max_tokens_per_step, SeqType seq_type);
 
 public:
-  explicit Inference(uint32_t p_chunk_size, bool dry_run = false);
+  explicit Inference(size_t max_ctx, size_t max_tokens, size_t tokens_per_step,
+                     bool dry_run = false);
   std::string invoke(std::string input, uint32_t max_tokens);
   std::pair<std::vector<float>, int64_t> predict(graph_input_t &input,
                                                  size_t n_tokens,

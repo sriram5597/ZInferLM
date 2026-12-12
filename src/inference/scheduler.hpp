@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -29,6 +30,8 @@ enum SeqStatus {
   DECODE,
   COMPLETED,
 };
+
+constexpr int MAX_PENDING_SEQUENCES = 64;
 
 struct seq_info_t {
   std::string seq_id;
@@ -67,6 +70,7 @@ struct scheduler_metrics_t {
   prometheus::Histogram *itl;
   prometheus::Family<prometheus::Gauge> *scheduled_sequences;
   prometheus::Histogram *prefill_latency;
+  prometheus::Family<prometheus::Gauge> *prefill_chunk_size;
 };
 
 class InferenceScheduler {
@@ -77,15 +81,18 @@ private:
   std::condition_variable_any cv_;
 
   std::mutex seq_lock_;
-  std::queue<seq_info_t> pending_queue_;
+  std::deque<seq_info_t> pending_deque_;
   std::vector<std::optional<seq_info_t>> seq_list_;
+  std::queue<int> free_slot_ids_;
   std::vector<int> active_slots_;
+  std::queue<int> free_pending_slots_;
   int active_seq_count_;
   int prefill_count_;
   int max_batches_ = 16;
   uint64_t prefill_chunk_size_;
   float mem_util_;
   std::atomic<bool> accepting_{true};
+  size_t last_added_seq_ = -1;
 
   std::unique_ptr<KVCache> cache_;
   std::unique_ptr<Inference> runtime_;
@@ -98,14 +105,15 @@ private:
   bool update_seq_(int slot_id, const std::pair<uint64_t, float> &sample,
                    std::chrono::steady_clock::time_point &computed_time);
   void step_();
-  void build_causal_mask_(graph_input_t &input, size_t total_filled, size_t pad_len);
+  void build_causal_mask_(graph_input_t &input, size_t total_filled,
+                          size_t pad_len, size_t batch_pad);
   void build_input_(int slot_id, graph_input_t &inp);
   void complete_sequence_(int slot_id);
   void init_cache_info_(int slot_id, graph_input_t &input);
   StreamStatus get_seq_status_(const std::string &token,
                                seq_info_t &current_seq, std::string &emitted);
   void init_metrics();
-  void pad_input_(graph_input_t &input, size_t pad_len);
+  void pad_input_(graph_input_t &input, size_t pad_len, size_t batch_pad);
 
 public:
   ~InferenceScheduler();

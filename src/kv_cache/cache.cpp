@@ -1,8 +1,10 @@
 #include "cache.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <mutex>
+#include <ostream>
 #include <prometheus/gauge.h>
 #include <prometheus/registry.h>
 #include <string>
@@ -59,22 +61,33 @@ size_t KVCache::reserve_memory(size_t avail_mem, size_t max_ctx, bool dry_run) {
   if (dry_run) {
     return total_blocks_ * size_per_block_;
   }
+  metrics_.cache_size_per_block->Add({}).Set(size_per_block_);
   size_t min_req_mem = max_ctx * (size_per_block_ / block_size_) + 1;
-  GGML_ASSERT(avail_mem > min_req_mem &&
-              "Minimum memory requirement is not met");
   LOG_INF("Creating kv cache layers=%d, block_size=%d, total_blocks=%zu, "
           "size_per_block=%zu, reserved_size=%zu, min_memory_required=%zu\n",
           layers_, block_size_, total_blocks_, size_per_block_,
           size_per_block_ * total_blocks_, min_req_mem);
+
+  GGML_ASSERT(avail_mem > min_req_mem &&
+              "Minimum memory requirement is not met");
   create_pool_();
   pad_block_ = total_blocks_ - 1;
-  free_.resize(total_blocks_ - 1, false);
+  free_.resize(total_blocks_ - 1, true);
   blocks_.resize(total_blocks_ - 1);
   total_blocks_--;
   metrics_.total_blocks->Add({{{"device", ggml_backend_name(backend_)}}})
       .Set(total_blocks_);
   buffer_ = ggml_backend_buffer_ptr{ggml_backend_alloc_ctx_tensors_from_buft(
       ctx_kv_.get(), ggml_backend_get_default_buffer_type(backend_))};
+  const size_t row_size = ggml_row_size(dtype_, d_head_ * n_kv_);
+  const size_t pad_base = pad_block_ * block_size_ * row_size;
+  const size_t pad_size = pad_base + block_size_ * row_size;
+  for (auto &entry : pool_) {
+    ggml_backend_tensor_memset(entry.entry.K, 0, pad_base,
+                               block_size_ * row_size);
+    ggml_backend_tensor_memset(entry.entry.V, 0, pad_base,
+                               block_size_ * row_size);
+  }
   metrics_.reserved_cache_size->Add({{{"device", ggml_backend_name(backend_)}}})
       .Set(ggml_backend_buffer_get_size(buffer_.get()));
   return ggml_backend_buffer_get_size(buffer_.get());
@@ -109,8 +122,8 @@ void KVCache::reset() {
 
 int KVCache::alloc_block() {
   for (int i = 0; i < (int)free_.size(); i++) {
-    if (!free_[i]) {
-      free_[i] = true;
+    if (free_[i]) {
+      free_[i] = false;
       blocks_[i] = {.slot_id = -1, .start_pos = 0, .num_entries = 0};
       blocks_used_ += 1;
       metrics_.cache_blocks_used->Add({{"device", ggml_backend_name(backend_)}})
@@ -124,7 +137,31 @@ int KVCache::alloc_block() {
   return -1;
 }
 
-void KVCache::ensure_blocks(int slot_id, size_t filled) {
+bool KVCache::can_accomodate(size_t total_tokens) {
+  bool has_free_blocks = true;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    size_t required_blocks = (total_tokens + block_size_ - 1) / block_size_;
+    has_free_blocks = blocks_used_ + required_blocks < total_blocks_;
+  }
+  return has_free_blocks;
+}
+
+bool KVCache::can_accomodate(int slot_id, size_t filled) {
+  bool needs_alloc = false;
+  bool has_free_blocks = true;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto slot_usage = usage_table_[slot_id];
+    size_t needed = (filled + block_size_ - 1) / block_size_;
+    needs_alloc = slot_usage.block_list.size() >= needed;
+    size_t blocks_to_allocate = needed - slot_usage.block_list.size();
+    has_free_blocks = blocks_used_ + blocks_to_allocate < total_blocks_;
+  }
+  return !needs_alloc || has_free_blocks;
+}
+
+void KVCache::assign_blocks(int slot_id, size_t filled) {
   std::lock_guard<std::mutex> lock(mutex_);
   auto &&it = usage_table_.find(slot_id);
   if (it == usage_table_.end()) {
@@ -135,14 +172,14 @@ void KVCache::ensure_blocks(int slot_id, size_t filled) {
   while (usage.block_list.size() < needed) {
     int b = alloc_block();
     if (b < 0) {
-      LOG_WRN("ensure_blocks: OUT OF BLOCKS! seq=%d filled=%zu needed=%zu "
+      LOG_WRN("assign blocks: OUT OF BLOCKS! seq=%d filled=%zu needed=%zu "
               "allocated=%zu\n",
               slot_id, filled, needed, usage.block_list.size());
       break;
     }
     usage.block_list.push_back(b);
   }
-  LOG_DBG("ensure_blocks: seq=%d filled=%zu needed=%zu allocated=%zu "
+  LOG_DBG("assign_blocks: seq=%d filled=%zu needed=%zu allocated=%zu "
           "free_count=%zu\n",
           slot_id, filled, needed, usage.block_list.size(),
           total_blocks_ - blocks_used_);
@@ -155,7 +192,7 @@ void KVCache::free_blocks(int slot_id) {
     return;
   }
   for (int b : it->second.block_list) {
-    free_[b] = false;
+    free_[b] = true;
     blocks_[b] = {.slot_id = -1, .start_pos = 0, .num_entries = 0};
     blocks_used_--;
   }
@@ -249,6 +286,10 @@ void KVCache::init_metrics() {
                                .Name("zinfer_kv_cache_blocks_total")
                                .Help("measures total number of kv cache blocks")
                                .Register(registry);
+  metrics_.cache_size_per_block = &prometheus::BuildGauge()
+                                       .Name("zinfer_kv_cache_block_size_bytes")
+                                       .Help("size per block in bytes")
+                                       .Register(registry);
 }
 
 } // namespace internal

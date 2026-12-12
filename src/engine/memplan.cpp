@@ -90,7 +90,8 @@ memory_plan_t plan_memory(const char *model_path, const config_t &cfg,
                 static_cast<int>(mcfg.nkv), static_cast<int>(d_head),
                 GGML_TYPE_F16);
 
-  Inference inference(true);
+  Inference inference(cfg.max_ctx, cfg.max_tokens,
+                      cfg.max_batched_tokens_per_step, true);
   plan.compute = inference.compute_size();
   plan.graph_metadata = inference.metadata_size();
 

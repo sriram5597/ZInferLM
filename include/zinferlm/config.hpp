@@ -16,9 +16,9 @@ struct config_t {
   */
   size_t prefill_chunk_size = 512;
   size_t max_tokens = 1024;
-  size_t max_ctx = 8192;
-  size_t max_batched_tokens_per_step = 1;
-  float mem_util = 0.1;
+  size_t max_ctx = 4096;
+  size_t max_batched_tokens_per_step = 8;
+  float mem_util = 0.02;
 };
 
 class ZINFERLM_API ConfigManager {

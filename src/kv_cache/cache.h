@@ -42,6 +42,7 @@ struct cache_metrics_t {
   prometheus::Family<prometheus::Gauge> *cache_size_utilized;
   prometheus::Family<prometheus::Gauge> *total_blocks;
   prometheus::Family<prometheus::Gauge> *cache_blocks_used;
+  prometheus::Family<prometheus::Gauge> *cache_size_per_block;
 };
 
 class KVCache {
@@ -90,7 +91,9 @@ public:
 
   void set_graph(ggml_cgraph *gf);
   void reset();
-  void ensure_blocks(int slot_id, size_t filled);
+  void assign_blocks(int slot_id, size_t filled);
+  bool can_accomodate(size_t filled);
+  bool can_accomodate(int slot_id, size_t filled);
   void free_blocks(int slot_id);
   std::vector<int32_t> get_lookup_rows(int slot_id, size_t filled) const;
   std::vector<int64_t> get_write_rows(int seq_id, size_t past_tokens,

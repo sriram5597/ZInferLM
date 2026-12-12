@@ -58,12 +58,18 @@ InferenceScheduler::InferenceScheduler()
       std::make_unique<KVCache>(model_impl.get_backend(), cfg.n_blocks, cfg.nkv,
                                 cfg.embedding_dim / cfg.nheads, GGML_TYPE_F16);
   model_impl.set_cache(cache_.get());
-  runtime_ = std::make_unique<Inference>(prefill_chunk_size_);
+  runtime_ = std::make_unique<Inference>(config.max_ctx, config.max_tokens,
+                                         config.max_batched_tokens_per_step);
   active_seq_count_ = 0;
   prefill_count_ = 0;
   seq_list_.resize(max_batches_);
   init_metrics();
   sched_thread_ = std::jthread([this](std::stop_token tok) { this->run(tok); });
+  metrics_.prefill_chunk_size->Add({}).Set(config.prefill_chunk_size);
+
+  for (int s = 0; s < max_batches_; s++) {
+    free_slot_ids_.push(s);
+  }
 }
 
 InferenceScheduler::~InferenceScheduler() {
@@ -94,14 +100,14 @@ void InferenceScheduler::run(std::stop_token tok) {
     {
       std::unique_lock<std::mutex> lock(seq_lock_);
       cv_.wait(lock, tok, [this] {
-        return !pending_queue_.empty() || active_seq_count_ > 0;
+        return !pending_deque_.empty() || active_seq_count_ > 0;
       });
     }
     if (tok.stop_requested()) {
       {
         std::lock_guard<std::mutex> lock(seq_lock_);
         LOG_INF("scheduler stopping: active=%d pending=%zu\n",
-                active_seq_count_, pending_queue_.size());
+                active_seq_count_, pending_deque_.size());
       }
       // Teardown happens in release_state(), called by the owner after the
       // join, so nothing is freed while this thread is still inside a step.
@@ -132,9 +138,9 @@ void InferenceScheduler::release_state() {
     auto take = [&cancelled](seq_info_t &info) {
       cancelled.emplace_back(info.seq_id, std::move(info.promise));
     };
-    while (!pending_queue_.empty()) {
-      take(pending_queue_.front());
-      pending_queue_.pop();
+    while (!pending_deque_.empty()) {
+      take(pending_deque_.front());
+      pending_deque_.pop_front();
     }
     for (auto &slot : seq_list_) {
       if (slot.has_value()) {
@@ -161,10 +167,6 @@ void InferenceScheduler::release_state() {
     promise.set_exception(
         std::make_exception_ptr(worker_stopped("engine shutting down")));
   }
-
-  // Free everything that was derived from the model while the model is still
-  // loaded: the backend scheduler and the KV cache buffer both reference
-  // backends owned by ModelImpl.
   runtime_.reset();
   cache_.reset();
 }
@@ -173,22 +175,29 @@ void InferenceScheduler::schedule_sequence_() {
   std::lock_guard<std::mutex> lock(seq_lock_);
   int slot_id = -1;
   int admitted = 0;
-  while (active_seq_count_ < max_batches_ && !pending_queue_.empty()) {
-    for (int i = 0; i < max_batches_; i++) {
-      if (!seq_list_[i].has_value()) {
-        slot_id = i;
-        break;
-      }
+  while (active_seq_count_ < max_batches_ && !pending_deque_.empty()) {
+    if (free_slot_ids_.empty()) {
+      break;
     }
+    slot_id = free_slot_ids_.front();
+    free_slot_ids_.pop();
     if (slot_id < 0) {
       LOG_DBG("batch full: active=%d/%d pending=%zu\n", active_seq_count_,
-              max_batches_, pending_queue_.size());
+              max_batches_, pending_deque_.size());
       return;
     }
-    seq_list_[slot_id] = std::move(pending_queue_.front());
+    size_t tokens_count =
+        std::min((size_t)(pending_deque_.front().inp_tokens.size() +
+                          pending_deque_.front().inp_tokens.size() / 4),
+                 (size_t)128);
+    if (!cache_->can_accomodate(tokens_count)) {
+      LOG_WRN("Insufficient KV Cache memory tokens_count=%zu\n", tokens_count);
+      break;
+    }
+    seq_list_[slot_id] = std::move(pending_deque_.front());
     seq_list_[slot_id]->status = SeqStatus::PREFILL;
     seq_list_[slot_id]->scheduled_time = std::chrono::steady_clock::now();
-    pending_queue_.pop();
+    pending_deque_.pop_front();
     ++active_seq_count_;
     ++prefill_count_;
     ++admitted;
@@ -203,17 +212,17 @@ void InferenceScheduler::schedule_sequence_() {
             "waiting_time(ms)=%.2f\n",
             seq_list_[slot_id]->seq_id.c_str(), slot_id, waiting_time);
   }
-  if (!pending_queue_.empty()) {
+  if (!pending_deque_.empty()) {
     LOG_DBG("admission done: admitted=%d active=%d/%d pending=%zu\n", admitted,
-            active_seq_count_, max_batches_, pending_queue_.size());
+            active_seq_count_, max_batches_, pending_deque_.size());
   }
   metrics_.scheduled_sequences->Add({{"status", "pending"}})
-      .Set(pending_queue_.size());
+      .Set(pending_deque_.size());
 }
 
 void InferenceScheduler::build_causal_mask_(graph_input_t &input,
-                                            size_t total_filled,
-                                            size_t pad_len) {
+                                            size_t total_filled, size_t ctx_pad,
+                                            size_t batch_pad) {
   size_t start_row = 0;
   size_t start_col = 0;
   std::fill(input.causal_mask.begin(), input.causal_mask.end(),
@@ -228,12 +237,16 @@ void InferenceScheduler::build_causal_mask_(graph_input_t &input,
           break;
         }
         const size_t ind =
-            (start_row + row) * (total_filled + pad_len) + start_col + col;
+            (start_row + row) * (total_filled + ctx_pad) + start_col + col;
         input.causal_mask[ind] = 0;
       }
     }
     start_row += info.seq_len;
     start_col += filled;
+  }
+
+  for (int row = 0; row < batch_pad; row++) {
+    input.causal_mask[(start_row + row) * (total_filled + ctx_pad)] = 0;
   }
 }
 
@@ -283,6 +296,7 @@ void InferenceScheduler::complete_sequence_(int slot_id) {
   if (it != active_slots_.end()) {
     active_slots_.erase(it);
   }
+  free_slot_ids_.push(slot_id);
 }
 
 void InferenceScheduler::init_cache_info_(int slot_id, graph_input_t &input) {
@@ -426,9 +440,21 @@ bool InferenceScheduler::update_seq_(
   return false;
 }
 
-void InferenceScheduler::pad_input_(graph_input_t &input, size_t pad_len) {
-  for (size_t i = 0; i < pad_len; i++) {
-    input.cache_lookup_rows.push_back((int32_t)cache_->pad_block() + i);
+void InferenceScheduler::pad_input_(graph_input_t &input, size_t ctx_pad,
+                                    size_t batch_pad) {
+  size_t pad_base = cache_->pad_block() * cache_->block_size();
+  for (size_t i = 0; i < ctx_pad; i++) {
+    input.cache_lookup_rows.push_back(
+        (int32_t)(pad_base + (int64_t)(i % cache_->block_size())));
+  }
+  int seq_len = input.offsets.size();
+  for (size_t i = 0; i < batch_pad; i++) {
+    input.tokens.push_back(0);
+    input.positions.push_back(0);
+    input.cache_write_rows.push_back((int64_t)pad_base +
+                                     (int64_t)(i % cache_->block_size()));
+
+    input.offsets.push_back(seq_len + i);
   }
 }
 
@@ -444,36 +470,42 @@ void InferenceScheduler::step_() {
       active_slots_.push_back(i);
     }
   }
+  LOG_DBG("Running sequences active_seq=%d/%d\n", active_seq_count_,
+          max_batches_);
   graph_input_t input;
   size_t total_tokens = 0;
   size_t total_filled = 0;
   int prefill_count = 0;
   for (auto slot : active_slots_) {
     build_input_(slot, input);
-    cache_->ensure_blocks(slot, seq_list_[slot]->past_tokens +
+    cache_->assign_blocks(slot, seq_list_[slot]->past_tokens +
                                     seq_list_[slot]->seq_len);
     init_cache_info_(slot, input);
     total_tokens += seq_list_[slot]->seq_len;
     total_filled += seq_list_[slot]->past_tokens + seq_list_[slot]->seq_len;
   }
-  size_t aligned_ctx =
-      std::max(std::bit_ceil(total_filled), CTX_BUCKET_RANGE.first);
-  size_t pad_len = aligned_ctx - total_filled;
+  size_t ctx_pad = 0;
+  size_t batch_pad = 0;
+  size_t aligned_ctx = total_filled;
+  size_t aligned_batch = total_tokens;
   SeqType seq_type = SeqType::MIXED;
-  if (aligned_ctx >= CTX_BUCKET_RANGE.second ||
-      total_tokens != active_seq_count_) {
-    pad_len = 0;
-  }
-  if (pad_len > 0) {
-    LOG_DBG("Padding input pad_len=%zu, ctx_len=%zu, aligned_ctx=%zu\n",
-            pad_len, total_filled, aligned_ctx);
-    pad_input_(input, pad_len);
+  if (aligned_ctx < CTX_BUCKET_RANGE.second &&
+      total_tokens == active_seq_count_) {
+    aligned_batch = std::bit_ceil(total_tokens);
+    batch_pad = aligned_batch - total_tokens;
+    aligned_ctx = std::max(std::bit_ceil(total_filled + batch_pad),
+                           CTX_BUCKET_RANGE.first);
+    ctx_pad = aligned_ctx - total_filled;
+    LOG_DBG("Padding input ctx_pad=%zu, ctx_len=%zu, aligned_ctx=%zu, "
+            "aligned_batch=%zu\n",
+            ctx_pad, total_filled, aligned_ctx, aligned_batch);
+    pad_input_(input, ctx_pad, batch_pad);
     seq_type = SeqType::DECODE_ONLY;
   }
-  input.causal_mask.resize(total_tokens * (total_filled + pad_len));
-  build_causal_mask_(input, total_filled, pad_len);
-  LOG_DBG("step: batch=%zu tokens=%zu filled=%zu pad_len=%zu\n",
-          active_slots_.size(), total_tokens, total_filled, pad_len);
+  input.causal_mask.resize(aligned_batch * aligned_ctx);
+  build_causal_mask_(input, total_filled, ctx_pad, batch_pad);
+  LOG_DBG("step: batch=%zu tokens=%zu filled=%zu ctx_pad=%zu batch_pad=%zu\n",
+          active_slots_.size(), total_tokens, total_filled, ctx_pad, batch_pad);
   for (auto slot : active_slots_) {
     const seq_info_t &info = seq_list_[slot].value();
     LOG_DBG("step slot: slot=%d seq=%s status=%s seq_len=%zu past=%zu\n", slot,
@@ -482,7 +514,7 @@ void InferenceScheduler::step_() {
   }
   const auto t_start = std::chrono::steady_clock::now();
   std::pair<std::vector<float>, int64_t> res =
-      runtime_->predict(input, total_tokens, total_filled + pad_len, seq_type);
+      runtime_->predict(input, aligned_batch, aligned_ctx, seq_type);
   const std::chrono::duration<double, std::milli> elapsed =
       std::chrono::steady_clock::now() - t_start;
   LOG_DBG("step compute: tokens=%zu elapsed_ms=%.2f\n", total_tokens,
@@ -524,9 +556,9 @@ void InferenceScheduler::submit(seq_info_t &&seq) {
       LOG_INF("sequence queued: seq_id=%s prompt_tokens=%zu\n",
               seq.seq_id.c_str(), seq.inp_tokens.size());
       metrics_.total_input_tokens->Add({}).Increment(seq.inp_tokens.size());
-      pending_queue_.push(std::move(seq));
+      pending_deque_.push_back(std::move(seq));
       metrics_.scheduled_sequences->Add({{"status", "pending"}})
-          .Set(pending_queue_.size());
+          .Set(pending_deque_.size());
     }
   }
   if (rejected.has_value()) {
@@ -580,6 +612,11 @@ void InferenceScheduler::init_metrics() {
            .Help("Duration for completing prefill in seconds")
            .Register(registry)
            .Add({}, kPrefillLatencyBucketsSec);
+  metrics_.prefill_chunk_size =
+      &prometheus::BuildGauge()
+           .Name("zinfer_scheduler_prefill_chunk_size")
+           .Help("Prefill chunk size")
+           .Register(metrics.get_registry());
 }
 } // namespace internal
 } // namespace zinferlm
