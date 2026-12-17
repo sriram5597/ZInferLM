@@ -57,12 +57,13 @@ void KVCache::create_pool_() {
 size_t KVCache::reserve_memory(size_t avail_mem, size_t max_ctx, bool dry_run) {
   size_per_block_ =
       2ull * layers_ * d_head_ * n_kv_ * block_size_ * ggml_type_size(dtype_);
+  size_t min_req_mem = max_ctx * (size_per_block_ / block_size_) + 1;
   total_blocks_ = (avail_mem - avail_mem % size_per_block_) / size_per_block_;
   if (dry_run) {
     return total_blocks_ * size_per_block_;
   }
   metrics_.cache_size_per_block->Add({}).Set(size_per_block_);
-  size_t min_req_mem = max_ctx * (size_per_block_ / block_size_) + 1;
+  metrics_.block_size->Add({}).Set(block_size_);
   LOG_INF("Creating kv cache layers=%d, block_size=%d, total_blocks=%zu, "
           "size_per_block=%zu, reserved_size=%zu, min_memory_required=%zu\n",
           layers_, block_size_, total_blocks_, size_per_block_,
@@ -138,27 +139,21 @@ int KVCache::alloc_block() {
 }
 
 bool KVCache::can_accomodate(size_t total_tokens) {
-  bool has_free_blocks = true;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    size_t required_blocks = (total_tokens + block_size_ - 1) / block_size_;
-    has_free_blocks = blocks_used_ + required_blocks < total_blocks_;
-  }
-  return has_free_blocks;
+  std::lock_guard<std::mutex> lock(mutex_);
+  size_t required_blocks = (total_tokens + block_size_ - 1) / block_size_;
+  return blocks_used_ + required_blocks <= total_blocks_;
 }
 
 bool KVCache::can_accomodate(int slot_id, size_t filled) {
-  bool needs_alloc = false;
-  bool has_free_blocks = true;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto slot_usage = usage_table_[slot_id];
-    size_t needed = (filled + block_size_ - 1) / block_size_;
-    needs_alloc = slot_usage.block_list.size() >= needed;
-    size_t blocks_to_allocate = needed - slot_usage.block_list.size();
-    has_free_blocks = blocks_used_ + blocks_to_allocate < total_blocks_;
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = usage_table_.find(slot_id);
+  size_t allocated =
+      it != usage_table_.end() ? it->second.block_list.size() : 0;
+  size_t needed = (filled + block_size_ - 1) / block_size_;
+  if (allocated >= needed) {
+    return true;
   }
-  return !needs_alloc || has_free_blocks;
+  return blocks_used_ + (needed - allocated) <= total_blocks_;
 }
 
 void KVCache::assign_blocks(int slot_id, size_t filled) {
@@ -191,6 +186,8 @@ void KVCache::free_blocks(int slot_id) {
   if (it == usage_table_.end()) {
     return;
   }
+  LOG_INF("Removing kv cache blocks block_count=%zu\n",
+          it->second.block_list.size());
   for (int b : it->second.block_list) {
     free_[b] = true;
     blocks_[b] = {.slot_id = -1, .start_pos = 0, .num_entries = 0};
@@ -209,7 +206,7 @@ std::vector<int32_t> KVCache::get_lookup_rows(int slot_id,
   std::vector<int32_t> rows(filled);
   for (size_t p = 0; p < filled; p++) {
     rows[p] = blocks[p / block_size_] * block_size_ +
-              static_cast<int>(p % block_size_);
+              static_cast<size_t>(p % block_size_);
   }
   return rows;
 }
@@ -290,6 +287,10 @@ void KVCache::init_metrics() {
                                        .Name("zinfer_kv_cache_block_size_bytes")
                                        .Help("size per block in bytes")
                                        .Register(registry);
+  metrics_.block_size = &prometheus::BuildGauge()
+                             .Name("zinfer_kv_cache_block_size")
+                             .Help("size per block")
+                             .Register(registry);
 }
 
 } // namespace internal

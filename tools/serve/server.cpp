@@ -395,13 +395,26 @@ void Session::list_benchmark_files_() {
   for (const auto &entry : fs::directory_iterator(directory, ec)) {
     if (ec) break;
     std::error_code file_ec;
-    if (!entry.is_regular_file(file_ec) || file_ec) {
-      file_ec.clear();
+    if (entry.is_regular_file(file_ec) && !file_ec) {
+      const std::string name = entry.path().filename().string();
+      if (name.size() > 5 && name.ends_with(".json")) {
+        names.push_back(name);
+      }
       continue;
     }
-    const std::string name = entry.path().filename().string();
-    if (name.size() > 5 && name.ends_with(".json")) {
-      names.push_back(name);
+    file_ec.clear();
+    if (!entry.is_directory(file_ec) || file_ec) {
+      continue;
+    }
+    const std::string scenario_name = entry.path().filename().string();
+    if (scenario_name.empty() || scenario_name[0] == '.' ||
+        scenario_name[0] == '_') {
+      continue;
+    }
+    std::error_code nested_ec;
+    const fs::path results_path = entry.path() / "results.json";
+    if (fs::is_regular_file(results_path, nested_ec) && !nested_ec) {
+      names.push_back(scenario_name + "/results.json");
     }
   }
 
@@ -426,11 +439,44 @@ void Session::list_benchmark_files_() {
 void Session::serve_benchmark_file_(const std::string &target) {
   static constexpr std::string_view kPrefix = "/benchmarks/";
   const std::string name = target.substr(kPrefix.size());
-  // Only plain JSON files directly inside benchmarks/ are exposed.
-  if (name.empty() || !name.ends_with(".json") ||
-      name.find("..") != std::string::npos ||
-      name.find('/') != std::string::npos ||
-      name.find('\\') != std::string::npos) {
+
+  auto safe_segment = [](std::string_view segment) {
+    if (segment.empty() || segment == "." || segment == "..") {
+      return false;
+    }
+    for (unsigned char c : segment) {
+      const bool ok = std::isalnum(c) || c == '.' || c == '_' || c == '-';
+      if (!ok) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // Allow either a plain JSON file directly inside benchmarks/ or a scenario
+  // results file at benchmarks/<scenario>/<artifact>.json.
+  std::vector<std::string> segments;
+  size_t start = 0;
+  while (start <= name.size()) {
+    const size_t slash = name.find('/', start);
+    const size_t end = slash == std::string::npos ? name.size() : slash;
+    segments.emplace_back(name.substr(start, end - start));
+    if (slash == std::string::npos) {
+      break;
+    }
+    start = slash + 1;
+  }
+  bool valid = segments.size() >= 1 && segments.size() <= 2 &&
+               name.ends_with(".json");
+  if (valid) {
+    for (const auto &segment : segments) {
+      if (!safe_segment(segment)) {
+        valid = false;
+        break;
+      }
+    }
+  }
+  if (!valid) {
     send_json_response(http::status::not_found,
                        zinferlm::serve::error_body("Not found: " + target,
                                                    "not_found_error"));

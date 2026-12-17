@@ -43,6 +43,7 @@ struct cache_metrics_t {
   prometheus::Family<prometheus::Gauge> *total_blocks;
   prometheus::Family<prometheus::Gauge> *cache_blocks_used;
   prometheus::Family<prometheus::Gauge> *cache_size_per_block;
+  prometheus::Family<prometheus::Gauge> *block_size;
 };
 
 class KVCache {

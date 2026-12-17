@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <prometheus/counter.h>
 #include <prometheus/histogram.h>
 #include <ratio>
 #include <span>
@@ -58,8 +59,10 @@ InferenceScheduler::InferenceScheduler()
       std::make_unique<KVCache>(model_impl.get_backend(), cfg.n_blocks, cfg.nkv,
                                 cfg.embedding_dim / cfg.nheads, GGML_TYPE_F16);
   model_impl.set_cache(cache_.get());
-  runtime_ = std::make_unique<Inference>(config.max_ctx, config.max_tokens,
-                                         config.max_batched_tokens_per_step);
+  runtime_ = std::make_unique<Inference>(
+      config.max_ctx * config.max_batched_tokens_per_step,
+      config.max_tokens * config.max_batched_tokens_per_step,
+      config.max_batched_tokens_per_step);
   active_seq_count_ = 0;
   prefill_count_ = 0;
   seq_list_.resize(max_batches_);
@@ -171,7 +174,7 @@ void InferenceScheduler::release_state() {
   cache_.reset();
 }
 
-void InferenceScheduler::schedule_sequence_() {
+void InferenceScheduler::add_new_sequence_() {
   std::lock_guard<std::mutex> lock(seq_lock_);
   int slot_id = -1;
   int admitted = 0;
@@ -186,23 +189,32 @@ void InferenceScheduler::schedule_sequence_() {
               max_batches_, pending_deque_.size());
       return;
     }
-    size_t tokens_count =
-        std::min((size_t)(pending_deque_.front().inp_tokens.size() +
-                          pending_deque_.front().inp_tokens.size() / 4),
-                 (size_t)128);
-    if (!cache_->can_accomodate(tokens_count)) {
-      LOG_WRN("Insufficient KV Cache memory tokens_count=%zu\n", tokens_count);
+    size_t chunk_size =
+        std::min(pending_deque_.front().inp_tokens.size(), prefill_chunk_size_);
+    size_t tokens_count = pending_deque_.front().inp_tokens.size();
+    size_t required_size =
+        tokens_count +
+        std::min(2ul * cache_->block_size(), pending_deque_.front().max_tokens);
+    if (!cache_->can_accomodate(required_size)) {
+      LOG_WRN("Insufficient KV Cache memory tokens_count=%zu\n", chunk_size);
       break;
     }
     seq_list_[slot_id] = std::move(pending_deque_.front());
+    cache_->assign_blocks(slot_id, required_size);
+    SeqStatus status = seq_list_[slot_id]->status;
     seq_list_[slot_id]->status = SeqStatus::PREFILL;
     seq_list_[slot_id]->scheduled_time = std::chrono::steady_clock::now();
+    seq_list_[slot_id]->seq_len = chunk_size;
     pending_deque_.pop_front();
     ++active_seq_count_;
     ++prefill_count_;
     ++admitted;
+    if (status == SeqStatus::PREEMPTED) {
+      metrics_.scheduled_sequences->Add({{"status", "preempted"}}).Decrement();
+    }
     metrics_.scheduled_sequences->Add({{"status", "prefill"}})
         .Set(prefill_count_);
+    metrics_.total_admitted_sequences->Add({}).Increment();
     double waiting_time = std::chrono::duration<double, std::milli>(
                               std::chrono::steady_clock::now() -
                               seq_list_[slot_id]->creation_time)
@@ -254,15 +266,12 @@ void InferenceScheduler::build_input_(int slot_id, graph_input_t &input) {
   seq_info_t &info = seq_list_[slot_id].value();
   const size_t len = info.inp_tokens.size();
   if (info.past_tokens < len) {
-    const size_t remaining = len - info.past_tokens;
-    const size_t chunk_size = std::min(prefill_chunk_size_, remaining);
     input.tokens.insert(
         input.tokens.end(), info.inp_tokens.begin() + info.past_tokens,
-        info.inp_tokens.begin() + info.past_tokens + chunk_size);
-    info.seq_len = chunk_size;
+        info.inp_tokens.begin() + info.past_tokens + info.seq_len);
     LOG_DBG("prefill chunk: seq_id=%s chunk=%zu remaining=%zu\n",
-            info.seq_id.c_str(), chunk_size, remaining - chunk_size);
-    for (size_t i = 0; i < chunk_size; i++) {
+            info.seq_id.c_str(), info.seq_len, len - info.seq_len);
+    for (size_t i = 0; i < info.seq_len; i++) {
       input.positions.push_back(info.past_tokens + i);
     }
   } else {
@@ -281,22 +290,16 @@ void InferenceScheduler::complete_sequence_(int slot_id) {
   GGML_ASSERT(slot_id >= 0 && slot_id < max_batches_);
   GGML_ASSERT(seq_list_[slot_id].has_value());
   seq_info_t &info = seq_list_[slot_id].value();
-  LOG_INF(
-      "sequence finished: seq_id=%s slot=%d output_chars=%zu active=%d/%d\n",
-      info.seq_id.c_str(), slot_id, info.out_str.size(), active_seq_count_ - 1,
-      max_batches_);
-
   info.promise.set_value(info.out_str);
-  seq_list_[slot_id] = std::nullopt;
-  --active_seq_count_;
   metrics_.scheduled_sequences->Add({{"status", "decode"}})
       .Set(active_seq_count_ - prefill_count_);
-  auto it = std::find(active_slots_.begin(), active_slots_.end(), slot_id);
-  cache_->free_blocks(slot_id);
-  if (it != active_slots_.end()) {
-    active_slots_.erase(it);
-  }
-  free_slot_ids_.push(slot_id);
+  LOG_INF(
+      "sequence finished: seq_id=%s slot=%d output_chars=%zu active=%d/%d\n",
+      info.seq_id.c_str(), slot_id, info.out_str.size(), active_seq_count_,
+      max_batches_);
+  metrics_.total_completed_sequences->Add({}).Increment();
+
+  remove_from_slot_(slot_id);
 }
 
 void InferenceScheduler::init_cache_info_(int slot_id, graph_input_t &input) {
@@ -458,8 +461,87 @@ void InferenceScheduler::pad_input_(graph_input_t &input, size_t ctx_pad,
   }
 }
 
+void InferenceScheduler::remove_from_slot_(int slot_id) {
+  cache_->free_blocks(slot_id);
+  free_slot_ids_.push(slot_id);
+  seq_list_[slot_id] = std::nullopt;
+  --active_seq_count_;
+}
+
+bool InferenceScheduler::schedule_or_preempt_() {
+  std::vector<int> active_sequences;
+  int prev_seq_count = active_seq_count_;
+  for (int i = 0; i < max_batches_; i++) {
+    if (seq_list_[i].has_value()) {
+      active_sequences.push_back(i);
+    }
+  }
+  std::sort(active_sequences.begin(), active_sequences.end(),
+            [this](const int &slot_a, const int &slot_b) {
+              return this->seq_list_[slot_a]->scheduled_time <
+                     this->seq_list_[slot_b]->scheduled_time;
+            });
+  int slots_to_review = active_sequences.size();
+  int idx = 0;
+  while (idx < slots_to_review) {
+    int slot_id = active_sequences[idx];
+    int tokens_count =
+        seq_list_[slot_id]->past_tokens + seq_list_[slot_id]->seq_len;
+    if (cache_->can_accomodate(slot_id, tokens_count)) {
+      cache_->assign_blocks(slot_id, tokens_count);
+      idx++;
+    } else {
+      slots_to_review--;
+      size_t last_slot = active_sequences.back();
+      auto &last_seq = seq_list_[last_slot];
+      active_sequences.pop_back();
+      LOG_INF("Preempting sequence seq_id=%s filled=%zu seq_len=%zu\n",
+              last_seq->seq_id.c_str(), last_seq->past_tokens,
+              last_seq->seq_len);
+      last_seq->status = SeqStatus::PREEMPTED;
+      last_seq->inp_tokens.insert(last_seq->inp_tokens.end(),
+                                  last_seq->out_tokens.begin(),
+                                  last_seq->out_tokens.end());
+      last_seq->seq_len = 0;
+      last_seq->past_tokens = 0;
+      {
+        std::lock_guard<std::mutex> lock(seq_lock_);
+        pending_deque_.push_front(std::move(last_seq.value()));
+      }
+      remove_from_slot_(last_slot);
+      metrics_.scheduled_sequences->Add({{"status", "preempted"}}).Increment();
+      metrics_.total_preempted_sequence->Add({}).Increment();
+    }
+  }
+  return active_seq_count_ < prev_seq_count;
+}
+
+void InferenceScheduler::prepare_sequence_() {
+  if (active_seq_count_ > 0 && schedule_or_preempt_()) {
+    return;
+  }
+  add_new_sequence_();
+}
+
+void InferenceScheduler::update_seq_len_() {
+  for (auto &seq_info : seq_list_) {
+    if (!seq_info.has_value()) {
+      continue;
+    }
+    const size_t len = seq_info->inp_tokens.size();
+    if (seq_info->past_tokens < len) {
+      const size_t remaining = len - seq_info->past_tokens;
+      const size_t chunk_size = std::min(prefill_chunk_size_, remaining);
+      seq_info->seq_len = chunk_size;
+    } else {
+      seq_info->seq_len = 1;
+    }
+  }
+}
+
 void InferenceScheduler::step_() {
-  schedule_sequence_();
+  update_seq_len_();
+  prepare_sequence_();
   auto &dispatcher = events::EventDispatcher::get_instance();
   if (active_seq_count_ == 0) {
     return;
@@ -478,8 +560,6 @@ void InferenceScheduler::step_() {
   int prefill_count = 0;
   for (auto slot : active_slots_) {
     build_input_(slot, input);
-    cache_->assign_blocks(slot, seq_list_[slot]->past_tokens +
-                                    seq_list_[slot]->seq_len);
     init_cache_info_(slot, input);
     total_tokens += seq_list_[slot]->seq_len;
     total_filled += seq_list_[slot]->past_tokens + seq_list_[slot]->seq_len;
@@ -617,6 +697,21 @@ void InferenceScheduler::init_metrics() {
            .Name("zinfer_scheduler_prefill_chunk_size")
            .Help("Prefill chunk size")
            .Register(metrics.get_registry());
+  metrics_.total_preempted_sequence =
+      &prometheus::BuildCounter()
+           .Name("zinfer_scheduler_preempted_sequences_total")
+           .Help("Total number of preempted sequences")
+           .Register(registry);
+  metrics_.total_admitted_sequences =
+      &prometheus::BuildCounter()
+           .Name("zinfer_scheduler_admitted_sequences_total")
+           .Help("Total number of sequences admitted")
+           .Register(registry);
+  metrics_.total_completed_sequences =
+      &prometheus::BuildCounter()
+           .Name("zinfer_scheduler_completed_sequences_total")
+           .Help("Total number of sequences completed")
+           .Register(registry);
 }
 } // namespace internal
 } // namespace zinferlm

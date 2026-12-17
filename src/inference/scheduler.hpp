@@ -29,6 +29,7 @@ enum SeqStatus {
   PREFILL,
   DECODE,
   COMPLETED,
+  PREEMPTED,
 };
 
 constexpr int MAX_PENDING_SEQUENCES = 64;
@@ -71,6 +72,9 @@ struct scheduler_metrics_t {
   prometheus::Family<prometheus::Gauge> *scheduled_sequences;
   prometheus::Histogram *prefill_latency;
   prometheus::Family<prometheus::Gauge> *prefill_chunk_size;
+  prometheus::Family<prometheus::Counter> *total_preempted_sequence;
+  prometheus::Family<prometheus::Counter> *total_admitted_sequences;
+  prometheus::Family<prometheus::Counter> *total_completed_sequences;
 };
 
 class InferenceScheduler {
@@ -101,7 +105,7 @@ private:
 
   explicit InferenceScheduler();
 
-  void schedule_sequence_();
+  void add_new_sequence_();
   bool update_seq_(int slot_id, const std::pair<uint64_t, float> &sample,
                    std::chrono::steady_clock::time_point &computed_time);
   void step_();
@@ -114,6 +118,10 @@ private:
                                seq_info_t &current_seq, std::string &emitted);
   void init_metrics();
   void pad_input_(graph_input_t &input, size_t pad_len, size_t batch_pad);
+  bool schedule_or_preempt_();
+  void prepare_sequence_();
+  void remove_from_slot_(int slot_id);
+  void update_seq_len_();
 
 public:
   ~InferenceScheduler();

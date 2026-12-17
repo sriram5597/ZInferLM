@@ -16,10 +16,18 @@ if (!fs.existsSync(benchmarksDir)) {
   process.exit(1);
 }
 
-const files = fs
-  .readdirSync(benchmarksDir)
-  .filter((file) => file.toLowerCase().endsWith(".json"))
-  .sort();
+const files = [];
+for (const entry of fs.readdirSync(benchmarksDir, { withFileTypes: true })) {
+  if (entry.isFile() && entry.name.toLowerCase().endsWith(".json")) {
+    files.push(entry.name);
+  } else if (entry.isDirectory() && !entry.name.startsWith("_")) {
+    const nested = path.join(benchmarksDir, entry.name, "results.json");
+    if (fs.existsSync(nested)) {
+      files.push(`${entry.name}/results.json`);
+    }
+  }
+}
+files.sort();
 
 if (files.length === 0) {
   console.error(`No JSON files found in ${benchmarksDir}`);
@@ -34,7 +42,7 @@ const summaries = [];
 for (const file of files) {
   try {
     const raw = JSON.parse(
-      fs.readFileSync(path.join(benchmarksDir, file), "utf8")
+      fs.readFileSync(path.join(benchmarksDir, ...file.split("/")), "utf8")
     );
     const runs = parseBenchmarkFile(raw, file);
     runCount += runs.length;

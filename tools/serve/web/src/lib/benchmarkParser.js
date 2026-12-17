@@ -208,7 +208,10 @@ function parseRun(benchmark, raw, file, benchmarkIndex) {
   return {
     id: `${file}#${benchmarkIndex}`,
     file,
-    rawUrl: `/benchmarks/${encodeURIComponent(file)}`,
+    rawUrl: `/benchmarks/${String(file)
+      .split("/")
+      .map((segment) => encodeURIComponent(segment))
+      .join("/")}`,
     label: baseLabel,
     baseLabel,
     runIndex,

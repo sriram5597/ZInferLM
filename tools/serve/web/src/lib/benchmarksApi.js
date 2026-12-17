@@ -66,8 +66,11 @@ function normaliseManifest(payload) {
           ? entry.name
           : null;
     if (!name || seen.has(name)) continue;
-    // Only plain .json files directly inside benchmarks/ can be requested.
-    if (!/^[A-Za-z0-9._-]+\.json$/i.test(name) || name.includes("..")) {
+    // Allow top-level JSON files and <scenario>/results.json paths.
+    const valid =
+      /^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/i.test(name) ||
+      /^[A-Za-z0-9][A-Za-z0-9._-]*\/results\.json$/i.test(name);
+    if (!valid || name.includes("..")) {
       continue;
     }
     seen.add(name);
@@ -82,7 +85,11 @@ export async function fetchBenchmarkManifest(signal) {
 }
 
 export async function fetchBenchmarkFile(file, signal) {
-  return fetchJson(`/benchmarks/${encodeURIComponent(file)}`, signal);
+  const encoded = file
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  return fetchJson(`/benchmarks/${encoded}`, signal);
 }
 
 export async function loadBenchmarkRuns({ signal, onProgress } = {}) {
