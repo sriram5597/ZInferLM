@@ -1,5 +1,11 @@
 
-add_library(zinferlm SHARED
+if (ZINFERLM_BUILD_SHARED)
+  set(ZINFERLM_LIBRARY_TYPE SHARED)
+else()
+  set(ZINFERLM_LIBRARY_TYPE STATIC)
+endif()
+
+add_library(zinferlm ${ZINFERLM_LIBRARY_TYPE}
     ./model_loader/gguf/gguf.h ./model_loader/gguf/gguf.cpp 
     ./model_loader/loader.h
     ./worker/worker.hpp
@@ -104,9 +110,22 @@ if (TARGET ggml-cuda)
   target_compile_definitions(zinferlm PRIVATE CUDA_ENABLED=1)
 endif()
 
+if (ZINFER_NVTX_ENABLED)
+  if (NOT TARGET ggml-cuda)
+    message(FATAL_ERROR
+      "ZINFER_NVTX_ENABLED requires a CUDA-enabled build")
+  endif()
+  target_compile_definitions(zinferlm PRIVATE ZINFER_NVTX_ENABLED=1)
+endif()
+
+if (NOT ZINFERLM_BUILD_SHARED)
+  target_compile_definitions(zinferlm PUBLIC ZINFERLM_STATIC=1)
+  set_target_properties(zinferlm PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
+
 # Hide all symbols by default; only ZINFERLM_API-annotated symbols are exported.
 # Debug builds export everything so gdb can see/call internal symbols.
-if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+if(ZINFERLM_BUILD_SHARED AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
   set_target_properties(zinferlm PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON

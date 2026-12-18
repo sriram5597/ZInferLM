@@ -1,14 +1,16 @@
 #pragma once
 
 #include <cstdint>
-#include <cub/detail/nvtx.cuh>
-#include <ostream>
 #include <vector>
 
 #include <ggml-cpp.h>
 #include <ggml.h>
 
 #include "kv_cache/cache.h"
+
+#ifdef ZINFER_NVTX_ENABLED
+#include <cub/detail/nvtx.cuh>
+#endif
 
 namespace zinferlm {
 namespace internal {
@@ -38,7 +40,9 @@ public:
   virtual ~Layer() = default;
   std::string name;
   ggml_tensor *operator()(ggml_tensor *x) const {
+#ifdef ZINFER_NVTX_ENABLED
     nvtxRangePushA(name.c_str());
+#endif
     ggml_tensor *in = x;
     if (pre_norm_gamma_ != nullptr) {
       ggml_tensor *rms = ggml_rms_norm(ctx_, x, pre_norm_eps_);
@@ -52,7 +56,9 @@ public:
       out = ggml_add(ctx_, out, x);
       ggml_set_name(out, (name + "-residual").c_str());
     }
+#ifdef ZINFER_NVTEX_ENABLED
     nvtxRangePop();
+#endif
     return out;
   }
   void set_residual(bool v) { residual_ = v; }

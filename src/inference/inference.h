@@ -69,7 +69,7 @@ private:
 
 public:
   explicit Inference(size_t max_ctx, size_t max_tokens, size_t tokens_per_step,
-                     bool dry_run = false);
+                     bool dry_run = false, bool debug_graph = false);
   std::string invoke(std::string input, uint32_t max_tokens);
   std::pair<std::vector<float>, int64_t> predict(graph_input_t &input,
                                                  size_t n_tokens,

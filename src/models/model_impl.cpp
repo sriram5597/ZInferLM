@@ -150,6 +150,7 @@ void ModelImpl::allocate_gpu_buffer() {
 }
 
 void ModelImpl::dma_copy_tensors_() {
+#ifdef CUDA_ENABLED
   const size_t STAGED_AREA = 4 * 1024 * 1024;
   ggml_backend_buffer_type_t pinned_buf_t =
       ggml_backend_cuda_host_buffer_type();
@@ -213,6 +214,7 @@ void ModelImpl::dma_copy_tensors_() {
   if (batch_size > 0) {
     flush_stride();
   }
+#endif
 }
 
 void ModelImpl::load_tensors() {

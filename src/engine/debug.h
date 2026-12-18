@@ -10,7 +10,7 @@ namespace zinferlm {
 namespace internal {
 
 struct DebugCallbackData {
-  bool debug_mode;
+  bool debug_mode = false;
   std::vector<uint8_t> buffer;
 };
 

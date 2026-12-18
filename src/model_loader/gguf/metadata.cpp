@@ -1,5 +1,5 @@
+#include <cstring>
 #include <format>
-#include <iostream>
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -49,47 +49,47 @@ MetadataPrimitiveValue MetadataPrimitiveValue::from_ptr(const char *ptr,
   int size = 0;
   switch (dtype) {
   case GGUF_METADATA_VALUE_TYPE_UINT8:
-    val = *reinterpret_cast<const uint8_t *>(ptr);
+    val = read_data<uint8_t>(ptr);
     size = sizeof(uint8_t);
     break;
   case GGUF_METADATA_VALUE_TYPE_INT8:
-    val = *reinterpret_cast<const int8_t *>(ptr);
+    val = read_data<int8_t>(ptr);
     size = sizeof(int8_t);
     break;
   case GGUF_METADATA_VALUE_TYPE_UINT16:
-    val = *reinterpret_cast<const uint16_t *>(ptr);
+    val = read_data<uint16_t>(ptr);
     size = sizeof(uint16_t);
     break;
   case GGUF_METADATA_VALUE_TYPE_INT16:
-    val = *reinterpret_cast<const int16_t *>(ptr);
+    val = read_data<int16_t>(ptr);
     size = sizeof(int16_t);
     break;
   case GGUF_METADATA_VALUE_TYPE_UINT32:
-    val = *reinterpret_cast<const uint32_t *>(ptr);
+    val = read_data<uint32_t>(ptr);
     size = sizeof(uint32_t);
     break;
   case GGUF_METADATA_VALUE_TYPE_INT32:
-    val = *reinterpret_cast<const int32_t *>(ptr);
+    val = read_data<int32_t>(ptr);
     size = sizeof(int32_t);
     break;
   case GGUF_METADATA_VALUE_TYPE_FLOAT32:
-    val = *reinterpret_cast<const float *>(ptr);
+    val = read_data<float>(ptr);
     size = sizeof(float);
     break;
   case GGUF_METADATA_VALUE_TYPE_BOOL:
-    val = *reinterpret_cast<const bool *>(ptr);
+    val = read_data<bool>(ptr);
     size = sizeof(bool);
     break;
   case GGUF_METADATA_VALUE_TYPE_UINT64:
-    val = *reinterpret_cast<const uint64_t *>(ptr);
+    val = read_data<uint64_t>(ptr);
     size = sizeof(uint64_t);
     break;
   case GGUF_METADATA_VALUE_TYPE_INT64:
-    val = *reinterpret_cast<const int64_t *>(ptr);
+    val = read_data<int64_t>(ptr);
     size = sizeof(int64_t);
     break;
   case GGUF_METADATA_VALUE_TYPE_FLOAT64:
-    val = *reinterpret_cast<const double *>(ptr);
+    val = read_data<double>(ptr);
     size = sizeof(double);
     break;
   }
@@ -102,24 +102,24 @@ std::string MetadataStringValue::to_string() const {
   return std::string(data_);
 }
 
-int MetadataStringValue::size() const { return sizeof(*len_) + *len_; }
+int MetadataStringValue::size() const { return sizeof(len_) + len_; }
 
 MetadataStringValue MetadataStringValue::from_ptr(const char *ptr) {
-  const uint64_t *len = reinterpret_cast<const uint64_t *>(ptr);
-  std::string_view val(ptr + sizeof(*len), *len);
+  const uint64_t len = read_data<uint64_t>(ptr);
+  std::string_view val(ptr + sizeof(len), len);
 
   return MetadataStringValue(val, len);
 }
 
 MetadataArrayValue MetadataArrayValue::from_ptr(const char *ptr) {
   const char *cur = ptr;
-  const MetadataDType *dtype = reinterpret_cast<const MetadataDType *>(cur);
-  cur += sizeof(*dtype);
-  const uint64_t *len = reinterpret_cast<const uint64_t *>(cur);
-  cur += sizeof(*len);
+  const MetadataDType dtype = read_data<MetadataDType>(cur);
+  cur += sizeof(dtype);
+  const uint64_t len = read_data<uint64_t>(cur);
+  cur += sizeof(len);
   MetadataArrayValue val = MetadataArrayValue(dtype, len);
-  for (uint64_t i = 0; i < *len; i++) {
-    std::unique_ptr<MetadataValue> ele = MetadataValue::from_ptr(cur, *dtype);
+  for (uint64_t i = 0; i < len; i++) {
+    std::unique_ptr<MetadataValue> ele = MetadataValue::from_ptr(cur, dtype);
     cur += ele->size();
     val.elements_.push_back(std::move(ele));
   }
@@ -132,7 +132,7 @@ int MetadataArrayValue::size() const {
   for (const auto &e : elements_) {
     val_size += e->size();
   }
-  return sizeof(*val_type_) + sizeof(*len_) + val_size;
+  return sizeof(val_type_) + sizeof(len_) + val_size;
 }
 
 const std::vector<std::unique_ptr<MetadataValue>> &
@@ -160,7 +160,7 @@ Metadata Metadata::from_ptr(const char *ptr) {
   const uint64_t *len = reinterpret_cast<const uint64_t *>(ptr);
   MetadataStringValue key = MetadataStringValue::from_ptr(cur);
   cur += key.size();
-  const MetadataDType val_type = *(reinterpret_cast<const MetadataDType *>(cur));
+  const MetadataDType val_type = read_data<MetadataDType>(cur);
   cur += sizeof(val_type);
   std::unique_ptr<MetadataValue> val = MetadataValue::from_ptr(cur, val_type);
   return Metadata(key, val_type, std::move(val));
@@ -174,11 +174,10 @@ std::string Metadata::val_string() const { return val_->to_string(); }
 
 Metadata Metadata::empty() {
   static const uint64_t zero = 0;
-  return Metadata{
-      MetadataStringValue{std::string_view{""}, &zero},
-      GGUF_METADATA_VALUE_TYPE_UINT8,
-      std::make_unique<MetadataPrimitiveValue>(primitive_value_t{uint8_t{0}},
-                                               sizeof(uint8_t))};
+  return Metadata{MetadataStringValue{std::string_view{""}, zero},
+                  GGUF_METADATA_VALUE_TYPE_UINT8,
+                  std::make_unique<MetadataPrimitiveValue>(
+                      primitive_value_t{uint8_t{0}}, sizeof(uint8_t))};
 }
 
 } // namespace internal

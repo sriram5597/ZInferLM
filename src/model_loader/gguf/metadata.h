@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -72,19 +73,18 @@ constexpr std::string_view metadata_dtype_name(MetadataDType t) {
   return "UNKNOWN";
 }
 
-using primitive_value_t = std::variant<
-    uint8_t,  // index 0
-    int8_t,   // index 1
-    uint16_t, // index 2
-    int16_t,  // index 3
-    uint32_t, // index 4
-    int32_t,  // index 5
-    float,    // index 6
-    bool,     // index 7
-    uint64_t, // index 8
-    int64_t,  // index 9
-    double    // index 10
-    >;
+using primitive_value_t = std::variant<uint8_t,  // index 0
+                                       int8_t,   // index 1
+                                       uint16_t, // index 2
+                                       int16_t,  // index 3
+                                       uint32_t, // index 4
+                                       int32_t,  // index 5
+                                       float,    // index 6
+                                       bool,     // index 7
+                                       uint64_t, // index 8
+                                       int64_t,  // index 9
+                                       double    // index 10
+                                       >;
 
 class MetadataValue {
 public:
@@ -101,7 +101,8 @@ private:
   int size_;
 
 public:
-  MetadataPrimitiveValue(primitive_value_t data, int s) : data_(data), size_(s) {}
+  MetadataPrimitiveValue(primitive_value_t data, int s)
+      : data_(data), size_(s) {}
   int size() const override;
   std::string to_string() const override;
   primitive_value_t value() const;
@@ -110,12 +111,12 @@ public:
 
 class MetadataStringValue : public MetadataValue {
 private:
-  const uint64_t *len_;
+  const uint64_t len_;
   std::string_view data_;
   uint64_t offset_;
 
 public:
-  MetadataStringValue(std::string_view s, const uint64_t *l)
+  MetadataStringValue(std::string_view s, const uint64_t l)
       : data_(s), len_(l), offset_(0) {}
   int size() const override;
   std::string to_string() const override;
@@ -124,11 +125,11 @@ public:
 
 class MetadataArrayValue : public MetadataValue {
 private:
-  const MetadataDType *val_type_;
-  const uint64_t *len_;
+  const MetadataDType val_type_;
+  const uint64_t len_;
   std::vector<std::unique_ptr<MetadataValue>> elements_;
 
-  MetadataArrayValue(const MetadataDType *vt, const uint64_t *l)
+  MetadataArrayValue(const MetadataDType vt, const uint64_t l)
       : val_type_(std::move(vt)), len_(std::move(l)) {}
 
 public:
@@ -144,7 +145,8 @@ private:
   MetadataDType val_type_;
   std::unique_ptr<MetadataValue> val_;
 
-  Metadata(MetadataStringValue k, MetadataDType vt, std::unique_ptr<MetadataValue> v)
+  Metadata(MetadataStringValue k, MetadataDType vt,
+           std::unique_ptr<MetadataValue> v)
       : key_(k), val_type_(vt), val_(std::move(v)) {}
 
 public:
@@ -165,7 +167,8 @@ public:
 
   template <typename T> std::vector<T> val_array() const {
     std::vector<T> out;
-    if (const auto *arr = dynamic_cast<const MetadataArrayValue *>(val_.get())) {
+    if (const auto *arr =
+            dynamic_cast<const MetadataArrayValue *>(val_.get())) {
       for (const auto &t : arr->elements()) {
         if constexpr (std::is_same_v<T, std::string>) {
           out.push_back(t->to_string());
@@ -178,6 +181,12 @@ public:
     return out;
   }
 };
+
+template <typename T> T read_data(const char *ptr) {
+  T value;
+  memcpy(&value, ptr, sizeof(T));
+  return value;
+}
 
 } // namespace internal
 } // namespace zinferlm

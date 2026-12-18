@@ -48,8 +48,7 @@ void debug_print_tensor_values(const uint8_t *data, ggml_type type,
     for (int64_t i2 = 0; i2 < ne[2]; i2++) {
       for (int64_t i1 = 0; i1 < ne[1]; i1++) {
         for (int64_t i0 = 0; i0 < ne[0]; i0++) {
-          const float v =
-              debug_get_float_value(data, type, nb, i0, i1, i2, i3);
+          const float v = debug_get_float_value(data, type, nb, i0, i1, i2, i3);
           sum += v;
         }
       }
@@ -74,8 +73,7 @@ void debug_print_tensor_values(const uint8_t *data, ggml_type type,
             std::printf("   ..., ");
             i0 = ne[0] - n;
           }
-          const float v =
-              debug_get_float_value(data, type, nb, i0, i1, i2, i3);
+          const float v = debug_get_float_value(data, type, nb, i0, i1, i2, i3);
           std::printf("%12.4f", v);
           if (i0 < ne[0] - 1) {
             std::printf(", ");
@@ -96,10 +94,10 @@ bool debug_eval_callback(ggml_tensor *tensor, bool ask, void *user_data) {
   const char *name = ggml_get_name(tensor);
 
   if (ask) {
-    return cb_data->debug_mode && (is_layer_output);
+    return (cb_data->debug_mode) && is_layer_output;
   }
 
-  if (!cb_data->debug_mode || (!is_layer_output)) {
+  if ((!cb_data->debug_mode) || (!is_layer_output)) {
     return true;
   }
 
@@ -107,17 +105,19 @@ bool debug_eval_callback(ggml_tensor *tensor, bool ask, void *user_data) {
     return true;
   }
 
-  const char *op = ggml_op_desc(tensor);
+  if (cb_data->debug_mode) {
+    const char *op = ggml_op_desc(tensor);
 
-  std::cout << "[DEBUG] " << name << " = " << op
-            << " | type: " << ggml_type_name(tensor->type) << " | shape: ["
-            << tensor->ne[0];
-  for (int i = 1; i < GGML_MAX_DIMS; i++) {
-    if (tensor->ne[i] > 1) {
-      std::cout << ", " << tensor->ne[i];
+    std::cout << "[DEBUG] " << name << " = " << op
+              << " | type: " << ggml_type_name(tensor->type) << " | shape: ["
+              << tensor->ne[0];
+    for (int i = 1; i < GGML_MAX_DIMS; i++) {
+      if (tensor->ne[i] > 1) {
+        std::cout << ", " << tensor->ne[i];
+      }
     }
+    std::cout << "]" << std::endl;
   }
-  std::cout << "]" << std::endl;
 
   size_t nbytes = ggml_nbytes(tensor);
   cb_data->buffer.resize(nbytes);

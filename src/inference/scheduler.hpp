@@ -95,6 +95,7 @@ private:
   int max_batches_ = 16;
   uint64_t prefill_chunk_size_;
   float mem_util_;
+  std::string logits_out_path_;
   std::atomic<bool> accepting_{true};
   size_t last_added_seq_ = -1;
 

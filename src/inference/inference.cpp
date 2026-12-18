@@ -1,7 +1,6 @@
 #include <bit>
 #include <cassert>
 #include <cstdint>
-#include <cub/detail/nvtx.cuh>
 #include <prometheus/gauge.h>
 #include <prometheus/histogram.h>
 #include <prometheus/info.h>
@@ -25,13 +24,18 @@
 #include "metrics/metrics.hpp"
 #include "models/model_impl.h"
 
+#ifdef ZINFER_NVTX_ENABLED
+#include <cub/detail/nvtx.cuh>
+#endif
+
 namespace zinferlm {
 namespace internal {
 
 Inference::Inference(size_t max_ctx, size_t max_tokens, size_t tokens_per_step,
-                     bool dry_run)
+                     bool dry_run, bool debug_gf)
     : dry_run_(dry_run), max_ctx_(max_ctx), max_tokens_(max_tokens),
-      max_batched_tokens_per_step_(tokens_per_step) {
+      max_batched_tokens_per_step_(tokens_per_step), debug_(debug_gf) {
+  debug_cb_data_.debug_mode = debug_;
   auto &model_impl = zinferlm::Model::instance().impl();
   auto backend_ptrs = model_impl.backends();
   sched_ = ggml_backend_sched_ptr{ggml_backend_sched_new(
@@ -128,14 +132,18 @@ void Inference::compute(ggml_cgraph *gf, const graph_input_t &input) {
   auto nvtx_cb = [](ggml_tensor *t, bool ask, void *user_data) -> bool {
     if (ask) {
       const char *label = (t->name[0] != '\0') ? t->name : ggml_op_name(t->op);
+#ifdef ZINFER_NVTX_ENABLED
       nvtxRangePushA(label);
+#endif
     } else {
+#ifdef ZINFER_NVTX_ENABLED
       nvtxRangePop();
+#endif
     }
     return true;
   };
+  debug_cb_data_.debug_mode = debug_;
   if (debug_) {
-    debug_cb_data_ = {debug_, {}};
     ggml_backend_sched_set_eval_callback(sched_.get(), debug_eval_callback,
                                          &debug_cb_data_);
   }
@@ -148,9 +156,13 @@ void Inference::compute(ggml_cgraph *gf, const graph_input_t &input) {
     LOG_DBG("Input Tokens: [ %s]\n", tokens_str.c_str());
   }
 
+#ifdef ZINFER_NVTX_ENABLED
   nvtxRangePushA("graph_compute");
+#endif
   auto status = ggml_backend_sched_graph_compute(sched_.get(), gf);
+#ifdef ZINFER_NVTX_ENABLED
   nvtxRangePop();
+#endif
   if (status != GGML_STATUS_SUCCESS) {
     LOG_ERR("Graph compute failed with status: %d\n", (int)status);
   }

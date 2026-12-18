@@ -43,7 +43,7 @@ gguf_tensors_info(const char *&ptr, uint64_t tensors_count) {
     TensorInfo t = TensorInfo::from_ptr(ptr);
     ptr += t.size();
     tensors_map.insert(
-        {t.name->to_string(), std::make_unique<TensorInfo>(std::move(t))});
+        {t.name.to_string(), std::make_unique<TensorInfo>(std::move(t))});
   }
   return tensors_map;
 }
@@ -163,11 +163,11 @@ std::vector<zinferlm::tensor_info_t> GGUFLoader::tensor_info() const {
   for (auto &&ele : tensors) {
     auto &&t = ele.second;
     tinfo_list.push_back(
-        zinferlm::tensor_info_t{.name = t->name->to_string(),
-                                .type_name = ggml_type_name(*t->dtype),
-                                .type_id = static_cast<uint32_t>(*t->dtype),
-                                .n_dim = *t->n_dimensions,
-                                .data_offset = *t->offset,
+        zinferlm::tensor_info_t{.name = t->name.to_string(),
+                                .type_name = ggml_type_name(t->dtype),
+                                .type_id = static_cast<uint32_t>(t->dtype),
+                                .n_dim = t->n_dimensions,
+                                .data_offset = t->offset,
                                 .dimensions = t->dimensions});
   }
   return tinfo_list;
@@ -177,11 +177,11 @@ zinferlm::tensor_info_t GGUFLoader::tensor_info(std::string name) const {
   const auto &it = tensors.find(name);
   if (it != tensors.end()) {
     TensorInfo *t = it->second.get();
-    return zinferlm::tensor_info_t{.name = t->name->to_string(),
-                                   .type_name = ggml_type_name(*t->dtype),
-                                   .type_id = static_cast<uint32_t>(*t->dtype),
-                                   .n_dim = *t->n_dimensions,
-                                   .data_offset = *t->offset,
+    return zinferlm::tensor_info_t{.name = t->name.to_string(),
+                                   .type_name = ggml_type_name(t->dtype),
+                                   .type_id = static_cast<uint32_t>(t->dtype),
+                                   .n_dim = t->n_dimensions,
+                                   .data_offset = t->offset,
                                    .dimensions = t->dimensions};
   }
   return zinferlm::tensor_info_t{};

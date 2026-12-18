@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <mutex>
 #include <optional>
 #include <prometheus/counter.h>
@@ -30,8 +31,30 @@
 #include <thread>
 #include <utility>
 
+#include <iostream>
+
 namespace zinferlm {
 namespace internal {
+
+static void dump_logits_binary(const std::string &path,
+                               std::span<const float> logits) {
+  if (path.empty()) {
+    return;
+  }
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out.is_open()) {
+    LOG_ERR("Failed to open logits output file: %s\n", path.c_str());
+    return;
+  }
+  out.write(reinterpret_cast<const char *>(logits.data()),
+            static_cast<std::streamsize>(logits.size() * sizeof(float)));
+  out.flush();
+  if (!out) {
+    LOG_ERR("Failed while writing logits to %s\n", path.c_str());
+    return;
+  }
+  out.close();
+}
 
 static const char *seq_status_str(SeqStatus status) {
   switch (status) {
@@ -55,6 +78,7 @@ InferenceScheduler::InferenceScheduler()
   prefill_chunk_size_ = config.prefill_chunk_size;
   max_batches_ = (int)config.max_batched_tokens_per_step;
   mem_util_ = config.mem_util;
+  logits_out_path_ = config.logits_out_path;
   cache_ =
       std::make_unique<KVCache>(model_impl.get_backend(), cfg.n_blocks, cfg.nkv,
                                 cfg.embedding_dim / cfg.nheads, GGML_TYPE_F16);
@@ -62,7 +86,7 @@ InferenceScheduler::InferenceScheduler()
   runtime_ = std::make_unique<Inference>(
       config.max_ctx * config.max_batched_tokens_per_step,
       config.max_tokens * config.max_batched_tokens_per_step,
-      config.max_batched_tokens_per_step);
+      config.max_batched_tokens_per_step, false, config.debug_graph);
   active_seq_count_ = 0;
   prefill_count_ = 0;
   seq_list_.resize(max_batches_);
@@ -293,10 +317,8 @@ void InferenceScheduler::complete_sequence_(int slot_id) {
   info.promise.set_value(info.out_str);
   metrics_.scheduled_sequences->Add({{"status", "decode"}})
       .Set(active_seq_count_ - prefill_count_);
-  LOG_INF(
-      "sequence finished: seq_id=%s slot=%d output_chars=%zu active=%d/%d\n",
-      info.seq_id.c_str(), slot_id, info.out_str.size(), active_seq_count_,
-      max_batches_);
+  LOG_INF("sequence finished: seq_id=%s slot=%d output_chars=%zu\n",
+          info.seq_id.c_str(), slot_id, info.out_str.size());
   metrics_.total_completed_sequences->Add({}).Increment();
 
   remove_from_slot_(slot_id);
@@ -423,6 +445,11 @@ bool InferenceScheduler::update_seq_(
                                         .pos = current_seq->past_tokens - 1});
   }
 
+  if (status != StreamStatus::EOS) {
+    current_seq->out_tokens.push_back(sample.first);
+    current_seq->out_str += token;
+  }
+
   if (status != StreamStatus::CONTINUE) {
     LOG_INF("generation completed: seq_id=%s tokens=%zu reason=%s\n",
             current_seq->seq_id.c_str(), current_seq->past_tokens,
@@ -435,9 +462,6 @@ bool InferenceScheduler::update_seq_(
             .prompt_tokens = current_seq->inp_tokens.size(),
             .completion_tokens = current_seq->generated_tokens});
     return true;
-  } else {
-    current_seq->out_tokens.push_back(sample.first);
-    current_seq->out_str += token;
   }
 
   return false;
@@ -466,6 +490,8 @@ void InferenceScheduler::remove_from_slot_(int slot_id) {
   free_slot_ids_.push(slot_id);
   seq_list_[slot_id] = std::nullopt;
   --active_seq_count_;
+  LOG_INF("seq removed slot_id=%d active=%d/%d\n", slot_id, active_seq_count_,
+          max_batches_);
 }
 
 bool InferenceScheduler::schedule_or_preempt_() {
@@ -608,12 +634,17 @@ void InferenceScheduler::step_() {
     Sampler sampler(sample_config, &seq_list_[slot_id]->rng);
     std::span<const float> logits(res.first.data() + i * res.second,
                                   res.second);
+    if (zinferlm::ConfigManager::get_config().debug_graph) {
+      LOG_DBG("Dumping logits\n");
+      dump_logits_binary(logits_out_path_, logits);
+    }
     double sampling_duration;
     std::pair<uint64_t, float> sample;
     {
       ScopedObserver observer(&sampling_duration);
       sample = sampler.sample(logits);
     }
+    LOG_DBG("logits dumped sampled_token=%zu\n", sample.first);
     LOG_DBG("Sampling completed: seq_id=%s, duration(ms)=%f\n",
             current_seq->seq_id.c_str(), sampling_duration);
     bool is_completed = update_seq_(slot_id, sample, now);
