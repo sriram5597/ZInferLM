@@ -6,8 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview",
-    "benchmarks:check": "node scripts/check-benchmarks.mjs"
+    "preview": "vite preview"
   },
   "dependencies": {
     "react": "^19.3.1",

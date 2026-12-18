@@ -13,6 +13,7 @@ build/
 build-*/
 model_files/
 CMakeUserPresets.json
+artifacts/
 
 # Serve UI (Vite)
 tools/serve/web/node_modules/

@@ -53,13 +53,6 @@ namespace net = boost::asio;
 using tcp = net::ip::tcp;
 namespace json = boost::json;
 
-// The React UI is built into tools/serve/web/dist by `npm run build`.
-static constexpr const char *kWebRoot = "tools/serve/web/dist";
-
-// Guidellm outputs live in the repository's benchmarks/ directory. The UI
-// reads them straight from disk; nothing is copied into the bundle.
-static constexpr const char *kBenchmarksRoot = "benchmarks";
-
 static std::string read_file(const std::string &path) {
   std::ifstream file(path, std::ios::binary);
   if (!file.is_open()) {
@@ -96,8 +89,10 @@ static std::string mime_type_for(const std::string &path) {
   return "application/octet-stream";
 }
 
-Listener::Listener(net::io_context &ioc, tcp::endpoint endpoint)
-    : ioc_(ioc), acceptor_(net::make_strand(ioc)) {
+Listener::Listener(net::io_context &ioc, tcp::endpoint endpoint,
+                   std::string web_root)
+    : ioc_(ioc), acceptor_(net::make_strand(ioc)),
+      web_root_(std::move(web_root)) {
   beast::error_code ec;
   acceptor_.open(endpoint.protocol(), ec);
   if (ec) {
@@ -139,7 +134,7 @@ void Listener::do_accept() {
     if (ec) {
       return;
     }
-    std::make_shared<Session>(std::move(socket))->run();
+    std::make_shared<Session>(std::move(socket), web_root_)->run();
     do_accept();
   });
 }
@@ -195,7 +190,9 @@ void Session::handle_request_() {
     if (req_.method() == http::verb::get) {
       const std::string target(req_.target());
       if (target == "/" || target == "/index.html") {
-        std::string html = read_file(std::string(kWebRoot) + "/index.html");
+        const std::string index_path =
+            (std::filesystem::path(web_root_) / "index.html").string();
+        std::string html = read_file(index_path);
         if (html.empty()) {
           send_html_response_(
               http::status::service_unavailable,
@@ -213,14 +210,6 @@ void Session::handle_request_() {
       }
       if (target == "/metrics") {
         scrape_metrics(*this);
-        return;
-      }
-      if (target == "/benchmarks" || target == "/benchmarks/") {
-        list_benchmark_files_();
-        return;
-      }
-      if (target.rfind("/benchmarks/", 0) == 0) {
-        serve_benchmark_file_(target);
         return;
       }
       if (target == "/v1/models") {
@@ -359,7 +348,8 @@ void Session::serve_web_asset_(const std::string &target) {
     return;
   }
 
-  std::string path = std::string(kWebRoot) + target;
+  std::string path =
+      (std::filesystem::path(web_root_) / target.substr(1)).string();
   std::string body = read_file(path);
   if (body.empty()) {
     send_json_response(http::status::not_found,
@@ -372,130 +362,6 @@ void Session::serve_web_asset_(const std::string &target) {
       http::status::ok, req_.version());
   res->set(http::field::server, "zinferlm-server");
   res->set(http::field::content_type, mime_type_for(path));
-  res->keep_alive(req_.keep_alive());
-  res->body() = std::move(body);
-  res->prepare_payload();
-  send_response_(res);
-}
-
-void Session::list_benchmark_files_() {
-  namespace fs = std::filesystem;
-  std::error_code ec;
-  const fs::path directory(kBenchmarksRoot);
-  if (!fs::is_directory(directory, ec) || ec) {
-    send_json_response(
-        http::status::not_found,
-        zinferlm::serve::error_body(
-            std::string("Benchmarks directory not found: ") + kBenchmarksRoot,
-            "not_found_error"));
-    return;
-  }
-
-  std::vector<std::string> names;
-  for (const auto &entry : fs::directory_iterator(directory, ec)) {
-    if (ec) break;
-    std::error_code file_ec;
-    if (entry.is_regular_file(file_ec) && !file_ec) {
-      const std::string name = entry.path().filename().string();
-      if (name.size() > 5 && name.ends_with(".json")) {
-        names.push_back(name);
-      }
-      continue;
-    }
-    file_ec.clear();
-    if (!entry.is_directory(file_ec) || file_ec) {
-      continue;
-    }
-    const std::string scenario_name = entry.path().filename().string();
-    if (scenario_name.empty() || scenario_name[0] == '.' ||
-        scenario_name[0] == '_') {
-      continue;
-    }
-    std::error_code nested_ec;
-    const fs::path results_path = entry.path() / "results.json";
-    if (fs::is_regular_file(results_path, nested_ec) && !nested_ec) {
-      names.push_back(scenario_name + "/results.json");
-    }
-  }
-
-  if (ec) {
-    send_json_response(
-        http::status::internal_server_error,
-        zinferlm::serve::error_body("Could not list the benchmarks directory.",
-                                    "server_error"));
-    return;
-  }
-
-  std::sort(names.begin(), names.end());
-  json::array files;
-  for (const auto &name : names) {
-    files.emplace_back(name);
-  }
-  json::object payload;
-  payload["files"] = std::move(files);
-  send_json_response(http::status::ok, std::move(payload));
-}
-
-void Session::serve_benchmark_file_(const std::string &target) {
-  static constexpr std::string_view kPrefix = "/benchmarks/";
-  const std::string name = target.substr(kPrefix.size());
-
-  auto safe_segment = [](std::string_view segment) {
-    if (segment.empty() || segment == "." || segment == "..") {
-      return false;
-    }
-    for (unsigned char c : segment) {
-      const bool ok = std::isalnum(c) || c == '.' || c == '_' || c == '-';
-      if (!ok) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  // Allow either a plain JSON file directly inside benchmarks/ or a scenario
-  // results file at benchmarks/<scenario>/<artifact>.json.
-  std::vector<std::string> segments;
-  size_t start = 0;
-  while (start <= name.size()) {
-    const size_t slash = name.find('/', start);
-    const size_t end = slash == std::string::npos ? name.size() : slash;
-    segments.emplace_back(name.substr(start, end - start));
-    if (slash == std::string::npos) {
-      break;
-    }
-    start = slash + 1;
-  }
-  bool valid = segments.size() >= 1 && segments.size() <= 2 &&
-               name.ends_with(".json");
-  if (valid) {
-    for (const auto &segment : segments) {
-      if (!safe_segment(segment)) {
-        valid = false;
-        break;
-      }
-    }
-  }
-  if (!valid) {
-    send_json_response(http::status::not_found,
-                       zinferlm::serve::error_body("Not found: " + target,
-                                                   "not_found_error"));
-    return;
-  }
-
-  const std::string path = std::string(kBenchmarksRoot) + "/" + name;
-  std::string body = read_file(path);
-  if (body.empty()) {
-    send_json_response(http::status::not_found,
-                       zinferlm::serve::error_body("Not found: " + target,
-                                                   "not_found_error"));
-    return;
-  }
-
-  auto res = std::make_shared<http::response<http::string_body>>(
-      http::status::ok, req_.version());
-  res->set(http::field::server, "zinferlm-server");
-  res->set(http::field::content_type, "application/json");
   res->keep_alive(req_.keep_alive());
   res->body() = std::move(body);
   res->prepare_payload();
@@ -649,7 +515,8 @@ void Server::run() {
   try {
     auto const address = net::ip::make_address(ip_address_);
     net::io_context ioc{num_threads_};
-    listener_ = std::make_shared<Listener>(ioc, tcp::endpoint{address, port_});
+    listener_ = std::make_shared<Listener>(
+        ioc, tcp::endpoint{address, port_}, web_root_);
     listener_->run();
     std::vector<std::thread> threads;
     threads.reserve(num_threads_ - 1);

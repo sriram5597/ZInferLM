@@ -189,6 +189,11 @@ inferlm/
 ├── ggml/                      #   Vendored ggml tensor library (git submodule)
 ├── tools/cli/
 │   └── cli.cpp                #   CLI: inspect & tokenize subcommands
+├── tools/serve/               #   OpenAI-compatible server and chat/completion UI
+├── benchmarks/
+│   ├── run.py                 #   Reproducible load-test runner
+│   ├── data/                  #   Local benchmark inputs and results
+│   └── showcase/              #   Standalone static React showcase
 ├── model_files/               #   Bundled test models (git-ignored)
 ├── CMakeLists.txt             #   Top-level build
 ├── LICENSE                    #   Apache 2.0

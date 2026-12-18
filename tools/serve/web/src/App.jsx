@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import BenchmarksPanel from "./components/benchmarks/BenchmarksPanel";
 import CompletionPanel from "./components/CompletionPanel";
 import Composer from "./components/Composer";
 import MessageList from "./components/MessageList";
@@ -14,7 +13,6 @@ const MODEL = "zinferlm";
 const TABS = [
   { id: "chat", label: "Chat" },
   { id: "completion", label: "Completions" },
-  { id: "benchmarks", label: "Benchmarks" },
 ];
 
 let nextMessageId = 0;
@@ -34,9 +32,6 @@ export default function App() {
 
   const changeMode = useCallback((nextMode) => {
     setMode(nextMode);
-    if (nextMode === "benchmarks") {
-      setConfirmClear(false);
-    }
   }, []);
 
   const send = useCallback(
@@ -158,11 +153,7 @@ export default function App() {
   };
 
   return (
-    <div
-      className={`mx-auto flex h-full w-full flex-col gap-4 px-4 py-4 sm:py-5 ${
-        mode === "benchmarks" ? "max-w-6xl" : "max-w-3xl"
-      }`}
-    >
+    <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 px-4 py-4 sm:py-5">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2.5">
           <span
@@ -219,8 +210,7 @@ export default function App() {
             })}
           </div>
 
-          {mode !== "benchmarks" ? (
-            <div className="relative">
+          <div className="relative">
               <Button
                 ref={clearButtonRef}
                 onClick={() => setConfirmClear(true)}
@@ -261,8 +251,7 @@ export default function App() {
                   </div>
                 </div>
               ) : null}
-            </div>
-          ) : null}
+          </div>
         </div>
       </header>
 
@@ -287,17 +276,6 @@ export default function App() {
         }
       >
         <CompletionPanel ref={completionRef} model={MODEL} />
-      </div>
-
-      <div
-        role="tabpanel"
-        id="panel-benchmarks"
-        aria-labelledby="tab-benchmarks"
-        className={
-          mode === "benchmarks" ? "flex min-h-0 flex-1 flex-col" : "hidden"
-        }
-      >
-        <BenchmarksPanel />
       </div>
     </div>
   );

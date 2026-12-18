@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -26,6 +27,8 @@ void print_usage(const char *prog) {
       << "Server options:\n"
       << "  --host ADDR              Bind address (default: 0.0.0.0)\n"
       << "  --port PORT              Listen port (default: 8080)\n"
+      << "  --web-root DIR           Built web UI directory "
+         "(default: tools/serve/web/dist)\n"
       << "  --http-threads N         Server I/O threads (default: 4)\n"
       << "  --prefill-chunk-size N   Prefill tokens per step (default: 512)\n"
       << "  --max-batches N          Maximum active sequences per step "
@@ -96,6 +99,7 @@ int main(int argc, char *argv[]) {
   std::string ip = "0.0.0.0";
   uint64_t port = 8080;
   uint64_t num_threads = 4;
+  std::string web_root = "tools/serve/web/dist";
   std::string model_path = "";
 
   zinferlm::config_t config;
@@ -145,6 +149,12 @@ int main(int argc, char *argv[]) {
       if (!parse_u64(arg, value, port)) return 1;
       if (port < 1 || port > 65535) {
         std::cerr << "error: --port must be in range 1..65535\n";
+        return 1;
+      }
+    } else if (arg == "--web-root") {
+      if (!take_value(web_root)) return 1;
+      if (web_root.empty()) {
+        std::cerr << "error: --web-root requires a non-empty directory\n";
         return 1;
       }
     } else if (arg == "--http-threads") {
@@ -219,6 +229,11 @@ int main(int argc, char *argv[]) {
 
   zinferlm::ConfigManager::init(config);
 
+  std::error_code web_root_ec;
+  if (!std::filesystem::is_directory(web_root, web_root_ec)) {
+    LOG_WRN("Web UI directory not found: %s\n", web_root.c_str());
+  }
+
   LOG_INF("Loading model from file: %s\n", model_path.c_str());
   auto is_loaded = zinferlm::Model::load(model_path.c_str());
   if (!is_loaded) {
@@ -235,7 +250,7 @@ int main(int argc, char *argv[]) {
     num_threads = 1;
 
   Server server(ip, static_cast<unsigned short>(port),
-                static_cast<int>(num_threads));
+                static_cast<int>(num_threads), web_root);
   server.run();
 
   chat.stop();
